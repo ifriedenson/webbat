@@ -1,0 +1,496 @@
+/* WebBat — a real browser in an Obsidian pane.
+   The page itself is a native Chromium view composited above the pane, so the
+   DOM here only has to lay out the chrome around it. */
+
+.webbat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+/* Keep the pane from scrolling: the native page is positioned to the viewport's
+   client rect, and a scrolled or shifted ancestor would desynchronise it. */
+.webbat.webbat,
+.view-content > .webbat {
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ tabs */
+
+.webbat-tabstrip {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 6px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.webbat-tabstrip::-webkit-scrollbar {
+  display: none;
+}
+
+.webbat-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 92px;
+  max-width: 200px;
+  padding: 5px 6px 5px 8px;
+  border-radius: var(--radius-s) var(--radius-s) 0 0;
+  cursor: default;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+}
+
+.webbat-tab:hover {
+  background: var(--background-modifier-hover);
+}
+
+.webbat-tab.is-active {
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border-color: var(--background-modifier-border);
+}
+
+.webbat-tab.is-dragging {
+  opacity: 0.5;
+}
+
+.webbat-tab.is-drop-target {
+  box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.webbat-tab.has-error .webbat-tab-title {
+  color: var(--text-error);
+}
+
+.webbat-tab-favicon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.webbat-tab-favicon img {
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+}
+
+.webbat-tab-favicon.is-empty::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--background-modifier-border);
+}
+
+.webbat-tab.is-loading .webbat-tab-favicon.is-empty::after {
+  background: var(--interactive-accent);
+  animation: webbat-pulse 1s ease-in-out infinite;
+}
+
+@keyframes webbat-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .webbat-tab.is-loading .webbat-tab-favicon.is-empty::after {
+    animation: none;
+  }
+}
+
+.webbat-tab-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-tab-close,
+.webbat-tab-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.webbat-tab-close .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.webbat-tab-close:hover,
+.webbat-tab-new:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.webbat-tab-new {
+  align-self: center;
+  margin: 0 2px 4px;
+  padding: 3px 5px;
+  height: auto;
+}
+
+.webbat-tab-new .svg-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* --------------------------------------------------------------- toolbar */
+
+.webbat-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.webbat-icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.webbat-icon-button .svg-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.webbat-icon-button:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.webbat-icon-button.is-disabled {
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.webbat-address-shell {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 60px;
+  margin: 0 4px;
+}
+
+input.webbat-address {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--font-ui-small);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+input.webbat-address:focus {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+  outline: none;
+}
+
+/* ----------------------------------------------------------- suggestions */
+
+.webbat-suggest {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+
+.webbat-suggest.is-hidden {
+  display: none;
+}
+
+.webbat-suggest-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.webbat-suggest-item:hover,
+.webbat-suggest-item.is-selected {
+  background: var(--background-modifier-hover);
+}
+
+.webbat-suggest-title {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-small);
+}
+
+.webbat-suggest-url {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  text-align: right;
+}
+
+.webbat-suggest-star .svg-icon {
+  width: 12px;
+  height: 12px;
+  color: var(--text-faint);
+}
+
+/* ------------------------------------------------------------------ find */
+
+.webbat-findbar {
+  display: flex;
+  align-items: center;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  flex: 0 0 auto;
+}
+
+.webbat-findbar.is-hidden {
+  display: none;
+}
+
+.webbat-find-shell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+}
+
+input.webbat-find-input {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 6px;
+  font-size: var(--font-ui-small);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.webbat-find-count {
+  min-width: 56px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- banner */
+
+.webbat-banner {
+  padding: 6px 10px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+  background: var(--background-modifier-error);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+  overflow-wrap: anywhere;
+}
+
+.webbat-banner.is-hidden {
+  display: none;
+}
+
+/* -------------------------------------------------------------- viewport */
+
+.webbat-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--background-primary);
+}
+
+/* The native Chromium view is drawn over this element. The placeholder shows
+   through only on the start screen or when the page is hidden. */
+.webbat-start {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 24px;
+}
+
+.webbat-start.is-hidden {
+  display: none;
+}
+
+.webbat-start h3 {
+  margin: 0 0 14px;
+  font-size: var(--font-ui-medium);
+  color: var(--text-normal);
+}
+
+.webbat-start-form {
+  display: flex;
+  gap: 6px;
+  max-width: 560px;
+  margin-bottom: 20px;
+}
+
+input.webbat-start-input {
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.webbat-start-go {
+  height: 30px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  cursor: pointer;
+}
+
+.webbat-start-section {
+  margin-bottom: 18px;
+  max-width: 720px;
+}
+
+.webbat-start-section h4 {
+  margin: 0 0 6px;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.webbat-start-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px;
+}
+
+.webbat-start-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  cursor: pointer;
+  box-shadow: none;
+  height: auto;
+  overflow: hidden;
+}
+
+.webbat-start-link:hover {
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border-hover);
+}
+
+.webbat-start-link-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+
+.webbat-start-link-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-start-note {
+  max-width: 620px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  border-left: 2px solid var(--background-modifier-border);
+  padding-left: 10px;
+}
+
+/* -------------------------------------------------------------- fallback */
+
+.webbat-fallback .webbat-viewport {
+  background: var(--background-secondary);
+}
+
+.webbat-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--background-primary);
+  transform-origin: top left;
+}
+
+/* ------------------------------------------------------------- downloads */
+
+.webbat-downloads-modal progress {
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+}
+
+.webbat-downloads-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}

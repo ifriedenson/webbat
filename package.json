@@ -1,0 +1,22 @@
+{
+  "name": "webbat",
+  "version": "0.2.0",
+  "description": "A real Chromium browser in a pane beside your notes, inside Obsidian.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node esbuild.config.mjs production",
+    "test": "node scripts/run-tests.mjs",
+    "verify": "node scripts/audit/run.mjs",
+    "check": "npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.0.2"
+  }
+}

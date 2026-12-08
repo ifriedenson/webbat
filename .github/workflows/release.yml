@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: The tag must match the plugin version
+        run: |
+          version="$(node -p "require('./manifest.json').version")"
+          echo "manifest version: $version"
+          echo "tag: ${GITHUB_REF_NAME}"
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match manifest version $version"
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Bundle
+        run: npm run build
+
+      - name: Checksums
+        run: sha256sum main.js manifest.json styles.css > SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            main.js manifest.json styles.css SHA256SUMS \
+            --title "WebBat ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag

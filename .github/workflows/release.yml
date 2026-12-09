@@ -133,7 +133,8 @@ jobs:
             git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null | cut -f1
           }
 
-          failure=""
+          fail_git=""
+          fail_api=""
           if [ -z "$(remote_tag)" ]; then
             # A: an annotated tag over git, with the token that checkout installed.
             git tag -a "$TAG" -m "WebBat $VERSION" "$TARGET" >/tmp/tag.log 2>&1 || true
@@ -141,7 +142,7 @@ jobs:
               echo "tag created over git"
             else
               echo "git push of the tag failed:"; tail -4 /tmp/tag.log
-              failure="git: $(tail -2 /tmp/tag.log | tr '\n' ' ' | cut -c1-110)"
+              fail_git="$(tail -2 /tmp/tag.log | tr '\n' ' ' | cut -c1-130)"
             fi
           fi
 
@@ -157,19 +158,29 @@ jobs:
                 echo "tag created through the API"
               else
                 echo "creating the tag ref through the API failed:"; tail -4 /tmp/api.log
-                failure="ref: $(tail -2 /tmp/api.log | tr '\n' ' ' | cut -c1-110)"
+                fail_api="ref: $(tail -2 /tmp/api.log | tr '\n' ' ' | cut -c1-120)"
               fi
             else
               echo "creating the tag object through the API failed:"; cat /tmp/api.log
-              failure="tagobj: $(head -c 110 /tmp/api.log | tr '\n' ' ')"
+              fail_api="tagobj: $(head -c 120 /tmp/api.log | tr '\n' ' ')"
             fi
           fi
 
           if [ -z "$(remote_tag)" ]; then
-            perms="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions' 2>&1 | tr '\n' ' ' | cut -c1-135)"
-            echo "token permissions on this repository: $perms"
-            report "release/publish" "$failure"
-            report "release/permissions" "$perms"
+            # C: does this token write refs at all? A branch push answers that
+            # and tells a permission problem apart from a tag protection rule.
+            echo "release/tag-git: $fail_git"
+            echo "release/tag-api: $fail_api"
+            report "release/tag-git" "$fail_git"
+            report "release/tag-api" "$fail_api"
+            probe="refs/heads/release-probe-$GITHUB_RUN_ID"
+            if git push origin "HEAD:$probe" >/tmp/probe.log 2>&1; then
+              report "release/ref-write" "a branch push works, so only tags are refused"
+              git push origin --delete "release-probe-$GITHUB_RUN_ID" >/dev/null 2>&1 || true
+            else
+              echo "a branch push also failed:"; tail -4 /tmp/probe.log
+              report "release/ref-write" "branch push refused: $(tail -2 /tmp/probe.log | tr '\n' ' ' | cut -c1-100)"
+            fi
             exit 1
           fi
 

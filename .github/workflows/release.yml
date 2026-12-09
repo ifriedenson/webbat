@@ -90,17 +90,13 @@ jobs:
       - name: Pick the commit to tag
         id: target
         if: steps.exists.outputs.skip != 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          # The commit that set manifest.json to this version: on a branch push
-          # that is the release commit, which is one commit behind this run
-          # because the run needs this workflow to exist to happen at all.
-          sha="$(git log -1 --format=%H -S"\"$VERSION\"" -- manifest.json || true)"
-          if [ -z "$sha" ]; then sha="$GITHUB_SHA"; fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Tagging $sha"
+          # The commit this run builds. GitHub refuses to let the workflow's own
+          # token create a ref whose .github/workflows files differ from main's,
+          # so the tag must sit on the commit that is being released.
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Tagging $GITHUB_SHA"
 
       - name: Remove a stray branch that has the version as its name
         if: steps.exists.outputs.skip != 'true' && github.ref_type == 'branch'

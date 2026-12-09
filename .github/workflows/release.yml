@@ -17,6 +17,9 @@ on:
 
 permissions:
   contents: write
+  # A commit status is public, so a publish failure can be read without the
+  # admin rights that the job log needs.
+  statuses: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -111,13 +114,47 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           TARGET: ${{ steps.target.outputs.sha }}
         run: |
-          set -eu
+          set -u
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "Release v$VERSION appeared while this job ran; leaving it alone."
             exit 0
           fi
-          gh release create "v$VERSION" \
-            main.js manifest.json styles.css SHA256SUMS \
-            --target "$TARGET" \
-            --title "WebBat v$VERSION" \
-            --generate-notes
+
+          publish() {
+            gh release create "v$VERSION" \
+              main.js manifest.json styles.css SHA256SUMS \
+              --target "$TARGET" \
+              --title "WebBat v$VERSION" \
+              --generate-notes
+          }
+
+          if publish >/tmp/gh.log 2>&1; then
+            cat /tmp/gh.log
+            exit 0
+          fi
+          echo "release create with --target failed:"
+          cat /tmp/gh.log
+
+          # Second try: make the tag ref itself, then publish to the tag that
+          # now exists. Some token policies allow one call and not the other.
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+               -f ref="refs/tags/v$VERSION" -f sha="$TARGET" >/tmp/ref.log 2>&1; then
+            if gh release create "v$VERSION" \
+                 main.js manifest.json styles.css SHA256SUMS \
+                 --title "WebBat v$VERSION" --generate-notes >/tmp/gh2.log 2>&1; then
+              cat /tmp/gh2.log
+              exit 0
+            fi
+            echo "release create on the new tag failed:"
+            cat /tmp/gh2.log
+            reason="$(tr '\n' ' ' < /tmp/gh2.log | cut -c1-130)"
+          else
+            echo "creating the tag ref failed:"
+            cat /tmp/ref.log
+            reason="$(tr '\n' ' ' < /tmp/ref.log | cut -c1-130)"
+          fi
+
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure -f context="release/publish" \
+            -f description="$reason" >/dev/null 2>&1 || true
+          exit 1

@@ -1,55 +1,123 @@
 name: Release
 
+# Two ways in:
+#   * a version tag:  git tag v0.2.0 && git push origin v0.2.0
+#   * a push to main: creates the missing tag for the current manifest version,
+#                     then publishes the same release.
+#
+# The second path exists because a chat can push a branch but not a tag ref, so
+# the tag is made here with the runner's own token.
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
-      - name: Install
-        run: npm ci
-
-      - name: The tag must match the plugin version
+      - name: Read the plugin version
+        id: version
         run: |
-          version="$(node -p "require('./manifest.json').version")"
-          echo "manifest version: $version"
-          echo "tag: ${GITHUB_REF_NAME}"
-          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} does not match manifest version $version"
+          set -eu
+          version="$(node -p "JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match manifest.json ($version)"
             exit 1
           fi
 
+      - name: Skip a version that is already published
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$VERSION already exists; nothing to publish."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install
+        if: steps.exists.outputs.skip != 'true'
+        run: npm ci
+
       - name: Typecheck
+        if: steps.exists.outputs.skip != 'true'
         run: npm run typecheck
 
       - name: Unit tests
+        if: steps.exists.outputs.skip != 'true'
         run: npm test
 
       - name: Bundle
+        if: steps.exists.outputs.skip != 'true'
         run: npm run build
 
       - name: Checksums
+        if: steps.exists.outputs.skip != 'true'
         run: sha256sum main.js manifest.json styles.css > SHA256SUMS
 
+      - name: Pick the commit to tag
+        id: target
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          # The commit that set manifest.json to this version: on a branch push
+          # that is the release commit, which is one commit behind this run
+          # because the run needs this workflow to exist to happen at all.
+          sha="$(git log -1 --format=%H -S"\"$VERSION\"" -- manifest.json || true)"
+          if [ -z "$sha" ]; then sha="$GITHUB_SHA"; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Tagging $sha"
+
+      - name: Remove a stray branch that has the version as its name
+        if: steps.exists.outputs.skip != 'true' && github.ref_type == 'branch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: git push origin --delete "v$VERSION" 2>/dev/null || true
+
       - name: Publish the release
+        if: steps.exists.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ steps.target.outputs.sha }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
+          set -eu
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION appeared while this job ran; leaving it alone."
+            exit 0
+          fi
+          gh release create "v$VERSION" \
             main.js manifest.json styles.css SHA256SUMS \
-            --title "WebBat ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            --verify-tag
+            --target "$TARGET" \
+            --title "WebBat v$VERSION" \
+            --generate-notes

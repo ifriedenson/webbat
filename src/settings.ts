@@ -54,7 +54,7 @@ export class WebBatSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl("h2", { text: `${PLUGIN_NAME} settings` });
+    new Setting(containerEl).setName(`${PLUGIN_NAME} settings`).setHeading();
     const engine = this.plugin.engine;
     containerEl.createEl("p", {
       cls: "setting-item-description",
@@ -63,7 +63,7 @@ export class WebBatSettingTab extends PluginSettingTab {
         : "Engine not started (WebBat needs the desktop app).",
     });
 
-    containerEl.createEl("h3", { text: `${PLUGIN_NAME} — Search` });
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Search`).setHeading();
     new Setting(containerEl)
       .setName("Search engine URL")
       .setDesc("Used when the address bar input is not a URL. Keep {query} where the search terms go.")
@@ -77,7 +77,7 @@ export class WebBatSettingTab extends PluginSettingTab {
           }),
       );
 
-    containerEl.createEl("h3", { text: `${PLUGIN_NAME} — Clipping` });
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Clipping`).setHeading();
     new Setting(containerEl)
       .setName("Clip folder")
       .setDesc("Vault folder that clips are written to. Created on first clip.")
@@ -100,7 +100,7 @@ export class WebBatSettingTab extends PluginSettingTab {
         }),
       );
 
-    containerEl.createEl("h3", { text: `${PLUGIN_NAME} — Privacy and permissions` });
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Privacy and permissions`).setHeading();
     containerEl.createEl("p", {
       cls: "setting-item-description",
       text: "WebBat sends nothing anywhere: no telemetry, no sync, no favicon lookups through a third party. Pages you open can of course talk to their own servers. Every browser permission is denied unless you allow it here, and only for http(s) origins.",
@@ -140,7 +140,7 @@ export class WebBatSettingTab extends PluginSettingTab {
         }),
       );
 
-    containerEl.createEl("h3", { text: `${PLUGIN_NAME} — Engine` });
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Engine`).setHeading();
     new Setting(containerEl)
       .setName("Default zoom")
       .setDesc("Zoom factor for new tabs (0.4 to 3).")
@@ -148,7 +148,6 @@ export class WebBatSettingTab extends PluginSettingTab {
         slider
           .setLimits(MIN_ZOOM * 100, MAX_ZOOM * 100, 10)
           .setValue(Math.round(this.plugin.settings.defaultZoom * 100))
-          .setDynamicTooltip()
           .onChange(async (value) => {
             this.plugin.settings.defaultZoom = value / 100;
             await this.plugin.saveSettings();
@@ -170,26 +169,27 @@ export class WebBatSettingTab extends PluginSettingTab {
           }),
       );
 
-    containerEl.createEl("h3", { text: `${PLUGIN_NAME} — Data` });
-    new Setting(containerEl)
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Data`).setHeading();
+    const historySetting = new Setting(containerEl)
       .setName("History entries")
-      .setDesc(`${this.plugin.settings.history.length} pages recorded, stored in this vault's plugin data.`)
-      .addButton((button) =>
-        button.setButtonText("Clear history").onClick(async () => {
-          this.plugin.settings.history = [];
-          await this.plugin.saveSettings();
-          this.display();
-        }),
-      );
-    new Setting(containerEl)
+      .setDesc(`${this.plugin.settings.history.length} pages recorded, stored in this vault's plugin data.`);
+    historySetting.addButton((button) =>
+      button.setButtonText("Clear history").onClick(async () => {
+        this.plugin.settings.history = [];
+        await this.plugin.saveSettings();
+        // Update the count in place: the tab is not rebuilt by hand.
+        historySetting.setDesc("0 pages recorded, stored in this vault's plugin data.");
+      }),
+    );
+    const bookmarkSetting = new Setting(containerEl)
       .setName("Bookmarks")
-      .setDesc(`${this.plugin.settings.bookmarks.length} bookmarks stored in this vault.`)
-      .addButton((button) =>
-        button.setButtonText("Clear bookmarks").onClick(async () => {
-          this.plugin.settings.bookmarks = [];
-          await this.plugin.saveSettings();
-          this.display();
-        }),
-      );
+      .setDesc(`${this.plugin.settings.bookmarks.length} bookmarks stored in this vault.`);
+    bookmarkSetting.addButton((button) =>
+      button.setButtonText("Clear bookmarks").onClick(async () => {
+        this.plugin.settings.bookmarks = [];
+        await this.plugin.saveSettings();
+        bookmarkSetting.setDesc("0 bookmarks stored in this vault.");
+      }),
+    );
   }
 }

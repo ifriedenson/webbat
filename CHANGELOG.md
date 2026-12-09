@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.1
+
+Fixes from the Obsidian plugin scan. No new features; the version number changes so the plugin is
+scanned and released again.
+
+### Fixed
+
+- Removed the `any` types and the rule-disabling comment in the Chromium engine; the bridge, the
+  remote module and its events now have real types.
+- Replaced `workspace.revealLeaf` (Obsidian 1.7.2) with `workspace.setActiveLeaf`, so `minAppVersion`
+  stays at 1.7.0.
+- Replaced the deprecated `workspace.activeLeaf` with `getActiveViewOfType` and `getMostRecentLeaf`.
+- Settings use `Setting.setHeading()` instead of hand-made heading elements.
+- Removed the deprecated `setDynamicTooltip`; the slider shows its value on its own.
+- Control characters are stripped with a loop instead of a regular expression range.
+- Elements are created with `createEl` instead of `document.createElement`.
+- The engine uses `window.require` instead of `globalThis`.
+
+### Changed
+
+- Command ids no longer repeat the plugin id (`open-pane`, not `webbat-open-pane`). Hotkeys bound to
+  the old ids are not carried over; bind them again if you had them.
+- Releases carry only `main.js`, `manifest.json` and `styles.css`, and the two built files get a
+  GitHub build-provenance attestation.
+
 ## 0.2.0
 
 First working release: a real Chromium browser in an Obsidian pane.

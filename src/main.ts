@@ -27,7 +27,7 @@ export default class WebBatPlugin extends Plugin {
       this.startEngine();
     } else {
       this.addCommand({
-        id: "webbat-desktop-only",
+        id: "desktop-only",
         name: `${PLUGIN_NAME}: about this pane`,
         callback: () => {
           new Notice(
@@ -146,9 +146,8 @@ export default class WebBatPlugin extends Plugin {
   }
 
   activeView(): WebBatView | null {
-    const active = this.app.workspace.activeLeaf?.view;
-    if (active instanceof WebBatView) return active;
-    return this.getViews()[0] ?? null;
+    const active = this.app.workspace.getActiveViewOfType(WebBatView);
+    return active ?? this.getViews()[0] ?? null;
   }
 
   async activate(): Promise<WebBatView | null> {
@@ -161,12 +160,14 @@ export default class WebBatPlugin extends Plugin {
     this.startEngine();
     const existing = this.getViews()[0];
     if (existing) {
-      this.app.workspace.revealLeaf(existing.leaf);
+      // setActiveLeaf exists on every supported version; revealLeaf needs
+      // 1.7.2 and the plugin declares 1.7.0.
+      this.app.workspace.setActiveLeaf(existing.leaf, { focus: true });
       return existing;
     }
     const leaf = this.app.workspace.getLeaf("tab");
     await leaf.setViewState({ type: VIEW_TYPE_WEBBAT, active: true });
-    this.app.workspace.revealLeaf(leaf);
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
     return leaf.view instanceof WebBatView ? leaf.view : null;
   }
 
@@ -208,28 +209,28 @@ export default class WebBatPlugin extends Plugin {
       });
     };
 
-    viewCommand("webbat-open-pane", `${PLUGIN_NAME}: open browser pane`, () => {});
-    viewCommand("webbat-new-tab", `${PLUGIN_NAME}: new tab`, (view) => void view.newTab());
-    viewCommand("webbat-close-tab", `${PLUGIN_NAME}: close tab`, (view) => void view.closeActiveTab());
-    viewCommand("webbat-next-tab", `${PLUGIN_NAME}: next tab`, (view) => view.nextTab());
-    viewCommand("webbat-previous-tab", `${PLUGIN_NAME}: previous tab`, (view) => view.previousTab());
-    viewCommand("webbat-back", `${PLUGIN_NAME}: back`, (view) => view.back());
-    viewCommand("webbat-forward", `${PLUGIN_NAME}: forward`, (view) => view.forward());
-    viewCommand("webbat-reload", `${PLUGIN_NAME}: reload or stop`, (view) => view.reload());
-    viewCommand("webbat-stop", `${PLUGIN_NAME}: stop loading`, (view) => view.stop());
-    viewCommand("webbat-focus-address", `${PLUGIN_NAME}: focus address bar`, (view) =>
+    viewCommand("open-pane", `${PLUGIN_NAME}: open browser pane`, () => {});
+    viewCommand("new-tab", `${PLUGIN_NAME}: new tab`, (view) => void view.newTab());
+    viewCommand("close-tab", `${PLUGIN_NAME}: close tab`, (view) => void view.closeActiveTab());
+    viewCommand("next-tab", `${PLUGIN_NAME}: next tab`, (view) => view.nextTab());
+    viewCommand("previous-tab", `${PLUGIN_NAME}: previous tab`, (view) => view.previousTab());
+    viewCommand("back", `${PLUGIN_NAME}: back`, (view) => view.back());
+    viewCommand("forward", `${PLUGIN_NAME}: forward`, (view) => view.forward());
+    viewCommand("reload", `${PLUGIN_NAME}: reload or stop`, (view) => view.reload());
+    viewCommand("stop", `${PLUGIN_NAME}: stop loading`, (view) => view.stop());
+    viewCommand("focus-address", `${PLUGIN_NAME}: focus address bar`, (view) =>
       view.focusAddressBar(),
     );
-    viewCommand("webbat-find", `${PLUGIN_NAME}: find in page`, (view) => view.openFind());
-    viewCommand("webbat-zoom-in", `${PLUGIN_NAME}: zoom in`, (view) => view.zoomIn());
-    viewCommand("webbat-zoom-out", `${PLUGIN_NAME}: zoom out`, (view) => view.zoomOut());
-    viewCommand("webbat-zoom-reset", `${PLUGIN_NAME}: reset zoom`, (view) => view.resetZoom());
-    viewCommand("webbat-bookmark", `${PLUGIN_NAME}: bookmark this page`, (view) =>
+    viewCommand("find", `${PLUGIN_NAME}: find in page`, (view) => view.openFind());
+    viewCommand("zoom-in", `${PLUGIN_NAME}: zoom in`, (view) => view.zoomIn());
+    viewCommand("zoom-out", `${PLUGIN_NAME}: zoom out`, (view) => view.zoomOut());
+    viewCommand("zoom-reset", `${PLUGIN_NAME}: reset zoom`, (view) => view.resetZoom());
+    viewCommand("bookmark", `${PLUGIN_NAME}: bookmark this page`, (view) =>
       view.toggleBookmark(),
     );
-    viewCommand("webbat-bookmarks", `${PLUGIN_NAME}: show bookmarks`, (view) => view.showBookmarks());
-    viewCommand("webbat-downloads", `${PLUGIN_NAME}: show downloads`, (view) => view.showDownloads());
-    viewCommand("webbat-open-external", `${PLUGIN_NAME}: open page in default browser`, (view) =>
+    viewCommand("bookmarks", `${PLUGIN_NAME}: show bookmarks`, (view) => view.showBookmarks());
+    viewCommand("downloads", `${PLUGIN_NAME}: show downloads`, (view) => view.showDownloads());
+    viewCommand("open-external", `${PLUGIN_NAME}: open page in default browser`, (view) =>
       view.openExternalCurrent(),
     );
 
@@ -245,12 +246,12 @@ export default class WebBatPlugin extends Plugin {
         },
       });
     };
-    clipCommand("webbat-clip-selection", `${PLUGIN_NAME}: clip selection to note`, "selection");
-    clipCommand("webbat-clip-page", `${PLUGIN_NAME}: clip full page as Markdown`, "page");
-    clipCommand("webbat-clip-link", `${PLUGIN_NAME}: clip link only`, "link");
+    clipCommand("clip-selection", `${PLUGIN_NAME}: clip selection to note`, "selection");
+    clipCommand("clip-page", `${PLUGIN_NAME}: clip full page as Markdown`, "page");
+    clipCommand("clip-link", `${PLUGIN_NAME}: clip link only`, "link");
 
     this.addCommand({
-      id: "webbat-clear-history",
+      id: "clear-history",
       name: `${PLUGIN_NAME}: clear history`,
       callback: async () => {
         this.settings.history = [];

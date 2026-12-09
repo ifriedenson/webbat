@@ -18,7 +18,6 @@ import type { BrowserEngine, EngineListener, HostOptions, PageHost } from "./eng
 class FrameHost implements PageHost {
   readonly id: string;
   private frame: HTMLIFrameElement | null = null;
-  private container: HTMLElement | null = null;
   private zoom = 1;
   private engine: FrameEngine;
   private currentUrl = "";
@@ -29,13 +28,15 @@ class FrameHost implements PageHost {
   }
 
   attach(container: HTMLElement): void {
-    this.container = container;
     if (!this.frame) {
-      const frame = document.createElement("iframe");
-      frame.className = "webbat-frame";
-      frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads");
-      frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-      frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen");
+      const frame = container.createEl("iframe", {
+        cls: "webbat-frame",
+        attr: {
+          sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads",
+          referrerpolicy: "strict-origin-when-cross-origin",
+          allow: "clipboard-read; clipboard-write; fullscreen",
+        },
+      });
       frame.addEventListener("load", () => {
         this.engine.emit({ type: "loading-stop", hostId: this.id });
         this.engine.emit({
@@ -104,8 +105,6 @@ class FrameHost implements PageHost {
   destroy(): void {
     this.frame?.remove();
     this.frame = null;
-    void this.container;
-    this.container = null;
   }
 }
 

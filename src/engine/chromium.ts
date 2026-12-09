@@ -14,15 +14,66 @@ import { BRIDGE_GLOBAL, BRIDGE_SOURCE, PAGE_FIND_SCRIPT, PAGE_SNAPSHOT_SCRIPT } 
 import { extensionOf, sanitizeDownloadFilename, uniqueDownloadName } from "../core/downloadName";
 import type { BrowserEngine, EngineListener, HostOptions, PageHost } from "./engine";
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/** The parts of `@electron/remote` this plugin calls, and nothing more. */
+interface RemoteWindowHandle {
+  id: number;
+}
 
-export function loadRemoteModule(): any | null {
+interface ElectronRemote {
+  require: (module: string) => unknown;
+  getCurrentWindow: () => RemoteWindowHandle;
+  getGlobal: (name: string) => unknown;
+}
+
+interface VmModule {
+  runInThisContext: (code: string, options?: { filename?: string }) => unknown;
+}
+
+type BridgeMethod = (...args: unknown[]) => unknown;
+/** The bridge object the main process leaves on the global scope. */
+type BridgeService = Record<string, BridgeMethod | undefined>;
+
+interface BridgeOptions {
+  partition: string;
+  permissions: string[];
+  namingSource: string;
+  sanitizeName: string;
+  uniqueName: string;
+}
+
+type BridgeFactory = (
+  electron: unknown,
+  options: BridgeOptions,
+  snapshotScript: string,
+  findScript: string,
+) => void;
+
+/**
+ * Events as the bridge sends them: the same shapes the UI handles, but the host
+ * is the numeric id the main process assigned instead of the tab id.
+ */
+type BridgeEvent = EngineEvent extends infer Event
+  ? Event extends { hostId: string }
+    ? Omit<Event, "hostId"> & { hostId: number }
+    : Event
+  : never;
+
+interface NodeRequire {
+  (module: string): unknown;
+}
+
+/**
+ * Obsidian's desktop renderer has Node available, so `@electron/remote` can be
+ * required from the window. `window` is the global the sandbox exposes; using
+ * `globalThis` here would only obscure that.
+ */
+function loadRemoteModule(): ElectronRemote | null {
   try {
-    const req = (typeof require === "function" ? require : (globalThis as any).require) as
-      | NodeRequire
-      | undefined;
+    const req = (window as unknown as { require?: NodeRequire }).require;
     if (typeof req !== "function") return null;
-    return req("@electron/remote");
+    const remote = req("@electron/remote") as ElectronRemote | undefined;
+    if (!remote || typeof remote.require !== "function") return null;
+    return remote;
   } catch {
     return null;
   }
@@ -115,7 +166,7 @@ export class ChromiumEngine implements BrowserEngine {
     unframeableSites: true,
   };
 
-  private readonly service: any;
+  private readonly service: BridgeService;
   private readonly listeners = new Set<EngineListener>();
   private readonly hosts = new Map<string, ChromiumHost>();
   private readonly byNumeric = new Map<number, ChromiumHost>();
@@ -126,7 +177,7 @@ export class ChromiumEngine implements BrowserEngine {
   private versionInfo = { electron: "unknown", chromium: "unknown" };
   readonly downloadDirectory: string;
 
-  private constructor(service: any) {
+  private constructor(service: BridgeService) {
     this.service = service;
     try {
       const caps = this.call("capabilities") as { electron?: string; chromium?: string } | null;
@@ -146,9 +197,11 @@ export class ChromiumEngine implements BrowserEngine {
     if (!remote) return null;
     try {
       const electronModule = remote.require("electron");
-      const vm = remote.require("vm");
+      const vm = remote.require("vm") as VmModule | undefined;
       if (!electronModule || typeof vm?.runInThisContext !== "function") return null;
-      const factory = vm.runInThisContext(BRIDGE_SOURCE, { filename: "webbat-bridge.js" });
+      const factory = vm.runInThisContext(BRIDGE_SOURCE, {
+        filename: "webbat-bridge.js",
+      }) as BridgeFactory;
       factory(
         electronModule,
         {
@@ -166,7 +219,7 @@ export class ChromiumEngine implements BrowserEngine {
         PAGE_SNAPSHOT_SCRIPT,
         PAGE_FIND_SCRIPT,
       );
-      const service = remote.getGlobal(BRIDGE_GLOBAL);
+      const service = remote.getGlobal(BRIDGE_GLOBAL) as BridgeService | null;
       if (!service || typeof service.create !== "function") return null;
       return new ChromiumEngine(service);
     } catch (error) {
@@ -179,11 +232,16 @@ export class ChromiumEngine implements BrowserEngine {
     return this.versionInfo;
   }
 
-  call(method: string, ...args: unknown[]): any {
+  /**
+   * Call one method on the bridge. The bridge lives in the main process and
+   * crosses back as plain data, so the result is `unknown` until a caller names
+   * the shape it expects.
+   */
+  call(method: string, ...args: unknown[]): unknown {
     try {
-      const fn = this.service?.[method];
+      const fn = this.service[method];
       if (typeof fn !== "function") return null;
-      return fn.apply(this.service, args);
+      return fn.call(this.service, ...args);
     } catch (error) {
       console.warn(`WebBat: bridge call ${method} failed`, error);
       return null;
@@ -228,14 +286,14 @@ export class ChromiumEngine implements BrowserEngine {
 
   private pump(): void {
     if (this.disposed) return;
-    const events = this.call("drain");
+    const events: unknown = this.call("drain");
     if (!Array.isArray(events)) return;
-    for (const event of events as EngineEvent[]) {
+    for (const event of events as BridgeEvent[]) {
       this.dispatch(event);
     }
   }
 
-  private dispatch(raw: EngineEvent): void {
+  private dispatch(raw: BridgeEvent): void {
     if (raw.type === "snapshot") {
       const waiting = this.pending.get(raw.token);
       if (waiting) {
@@ -245,17 +303,33 @@ export class ChromiumEngine implements BrowserEngine {
       }
       return;
     }
-    if (raw.type === "download" || raw.type === "download-dir" || raw.type === "permission") {
-      for (const listener of this.listeners) listener(raw as EngineEvent);
+    if (raw.type === "download") {
+      this.notify({ type: "download", phase: raw.phase, download: raw.download });
+      return;
+    }
+    if (raw.type === "download-dir") {
+      this.notify({ type: "download-dir", path: raw.path });
+      return;
+    }
+    if (raw.type === "permission") {
+      this.notify({
+        type: "permission",
+        permission: raw.permission,
+        origin: raw.origin,
+        granted: raw.granted,
+      });
       return;
     }
 
     // The bridge speaks in numeric host ids; the UI speaks in tab ids.
-    const numeric = Number((raw as { hostId?: string | number }).hostId);
-    const host = this.byNumeric.get(numeric);
+    const host = this.byNumeric.get(raw.hostId);
     if (!host) return;
-    const event = { ...raw, hostId: host.id } as EngineEvent;
-    if (event.type === "favicon") host.setFavicon(event.dataUrl);
+    if (raw.type === "favicon") host.setFavicon(raw.dataUrl);
+    const event: EngineEvent = { ...raw, hostId: host.id };
+    this.notify(event);
+  }
+
+  private notify(event: EngineEvent): void {
     for (const listener of this.listeners) {
       try {
         listener(event);

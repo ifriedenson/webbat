@@ -1066,7 +1066,7 @@ export class WebBatView extends ItemView {
   }
 
   private activeForWindow(): boolean {
-    const active = this.app.workspace.activeLeaf;
+    const active = this.app.workspace.getMostRecentLeaf();
     if (active && active !== this.leaf) return false;
     return true;
   }

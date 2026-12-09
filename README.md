@@ -129,6 +129,10 @@ dependency; it is deliberately conservative and drops scripts, styles, forms and
   origins.
 - **No password manager.** Chromium's built-in password saving is not enabled; do not type
   credentials into a pane you would not type into a browser profile.
+- **Why it needs the filesystem and the clipboard.** WebBat writes only the notes it clips in your
+  vault and the files you download to your Downloads folder, and it reads the clipboard only to
+  paste into the address bar and writes it only when you copy a link. Those two are the point of a
+  browser pane that clips into notes; the plugin touches nothing else.
 
 ### What WebBat can and cannot sandbox
 

@@ -24,6 +24,10 @@ permissions:
   # A commit status is public, so a publish failure and the token's own
   # permissions can be read without the admin rights that the job log needs.
   statuses: write
+  # The plugin scan asks for a provenance attestation on the files it downloads.
+  # The attestation is signed with the run's OpenID Connect token.
+  attestations: write
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -86,9 +90,16 @@ jobs:
         if: steps.exists.outputs.skip != 'true'
         run: npm run build
 
-      - name: Checksums
+      - name: Attest the built files
         if: steps.exists.outputs.skip != 'true'
-        run: sha256sum main.js manifest.json styles.css > SHA256SUMS
+        # A refused attestation must not cost the release: the step result is
+        # reported instead, so a permission problem stays visible.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            styles.css
 
       - name: Pick the commit to tag
         id: target
@@ -184,8 +195,10 @@ jobs:
             exit 1
           fi
 
+          # Exactly the three files Obsidian installs. An extra file is
+          # reported as unsupported, so nothing else is attached.
           if ! gh release create "$TAG" \
-               main.js manifest.json styles.css SHA256SUMS \
+               main.js manifest.json styles.css \
                --title "WebBat $VERSION" --generate-notes >/tmp/rel.log 2>&1; then
             echo "release create failed:"; cat /tmp/rel.log
             report "release/publish" "$(head -c 135 /tmp/rel.log | tr '\n' ' ')"

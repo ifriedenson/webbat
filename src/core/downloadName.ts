@@ -21,8 +21,15 @@ export function extensionOf(filename: string): string {
 export function sanitizeDownloadFilename(raw: string, maxLength = 180): string {
   const flattened = (raw ?? "").replace(/\\/g, "/");
   const basename = flattened.slice(flattened.lastIndexOf("/") + 1);
-  let name = basename
-    .replace(/[\u0000-\u001f\u007f]/g, "")
+  // Control characters cannot appear in a file name. A loop keeps the check
+  // readable here and avoids a regular expression with a control range.
+  let printable = "";
+  for (const char of basename) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) continue;
+    printable += char;
+  }
+  let name = printable
     .replace(/[<>:"|?*]/g, "_")
     .replace(/^\.+/, "")
     .replace(/[. ]+$/, "")

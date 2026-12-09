@@ -527,9 +527,19 @@ function flushTable(
   blocks.push(lines.join("\n"));
 }
 
+/** Drop control characters. Written as a loop so no regex holds a control range. */
+function stripControlChars(value: string): string {
+  let out = "";
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) continue;
+    out += char;
+  }
+  return out;
+}
+
 export function sanitizeFilename(name: string, maxLength = 90): string {
-  const cleaned = name
-    .replace(/[\u0000-\u001f\u007f]/g, "")
+  const cleaned = stripControlChars(name)
     .replace(/[\\/:*?"<>|#^[\]]/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+|[.\s]+$/g, "")

@@ -50,7 +50,7 @@ export class DownloadsModal extends Modal {
         `${describeDownload(download)} — ${download.state}`,
       );
       if (download.state === "progressing" && download.totalBytes > 0) {
-        const progress = document.createElement("progress");
+        const progress = row.nameEl.createEl("progress");
         progress.max = 100;
         progress.value = Math.round((download.receivedBytes / download.totalBytes) * 100);
         row.nameEl.appendChild(progress);

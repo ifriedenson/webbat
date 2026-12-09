@@ -1,9 +1,12 @@
 name: Release
 
 # Two ways in:
-#   * a version tag:  git tag v0.2.0 && git push origin v0.2.0
+#   * a version tag:  git tag 0.2.0 && git push origin 0.2.0
 #   * a push to main: creates the missing tag for the current manifest version,
 #                     then publishes the same release.
+#
+# The tag name is the manifest version with no "v": Obsidian looks for a
+# release whose tag equals the version in manifest.json.
 #
 # The second path exists because a chat can push a branch but not a tag ref, so
 # the tag is made here with the runner's own token, the way PDFBat and MCQ
@@ -11,7 +14,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "[0-9]*"
     branches:
       - main
   workflow_dispatch:
@@ -48,7 +51,7 @@ jobs:
           version="$(node -p "JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Releasing $version"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match manifest.json ($version)"
             exit 1
           fi
@@ -60,9 +63,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
+          if gh release view "$VERSION" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Release v$VERSION already exists; nothing to publish."
+            echo "Release $VERSION already exists; nothing to publish."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -98,12 +101,6 @@ jobs:
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "Tagging $GITHUB_SHA"
 
-      - name: Remove a stray branch that has the version as its name
-        if: steps.exists.outputs.skip != 'true' && github.ref_type == 'branch'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: git push origin --delete "v$VERSION" 2>/dev/null || true
-
       - name: Publish the release
         if: steps.exists.outputs.skip != 'true'
         env:
@@ -112,7 +109,7 @@ jobs:
           TARGET: ${{ steps.target.outputs.sha }}
         run: |
           set -u
-          TAG="v$VERSION"
+          TAG="$VERSION"
 
           report() {
             gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
@@ -189,9 +186,25 @@ jobs:
 
           if ! gh release create "$TAG" \
                main.js manifest.json styles.css SHA256SUMS \
-               --title "WebBat $TAG" --generate-notes >/tmp/rel.log 2>&1; then
+               --title "WebBat $VERSION" --generate-notes >/tmp/rel.log 2>&1; then
             echo "release create failed:"; cat /tmp/rel.log
             report "release/publish" "$(head -c 135 /tmp/rel.log | tr '\n' ' ')"
             exit 1
           fi
           cat /tmp/rel.log
+
+          # An older release of this same version may carry a "v" in its tag,
+          # which Obsidian does not accept. Drop it now that the plain-version
+          # release exists. Nothing else is touched.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            if gh release delete "v$VERSION" --cleanup-tag --yes >/tmp/old.log 2>&1; then
+              echo "removed the old v$VERSION release and tag"
+            else
+              echo "could not remove the old v$VERSION release:"; cat /tmp/old.log
+            fi
+          fi
+          if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
+            git push origin ":refs/tags/v$VERSION" >/tmp/oldtag.log 2>&1 \
+              && echo "removed the stray v$VERSION tag" \
+              || { echo "could not remove the stray v$VERSION tag:"; cat /tmp/oldtag.log; }
+          fi

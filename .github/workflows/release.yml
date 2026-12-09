@@ -137,12 +137,19 @@ jobs:
           fail_api=""
           if [ -z "$(remote_tag)" ]; then
             # A: an annotated tag over git, with the token that checkout installed.
-            git tag -a "$TAG" -m "WebBat $VERSION" "$TARGET" >/tmp/tag.log 2>&1 || true
-            if git push origin "refs/tags/$TAG" >>/tmp/tag.log 2>&1; then
-              echo "tag created over git"
+            # A runner has no committer identity, so make one for this tag only.
+            if git -c user.name="github-actions[bot]" \
+                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                 tag -a "$TAG" -m "WebBat $VERSION" "$TARGET" >/tmp/tag.log 2>&1; then
+              if git push origin "refs/tags/$TAG" >>/tmp/tag.log 2>&1; then
+                echo "tag created over git"
+              else
+                echo "git push of the tag failed:"; tail -4 /tmp/tag.log
+                fail_git="push: $(tail -2 /tmp/tag.log | tr '\n' ' ' | cut -c1-120)"
+              fi
             else
-              echo "git push of the tag failed:"; tail -4 /tmp/tag.log
-              fail_git="$(tail -2 /tmp/tag.log | tr '\n' ' ' | cut -c1-130)"
+              echo "creating the annotated tag failed:"; cat /tmp/tag.log
+              fail_git="tag: $(tail -2 /tmp/tag.log | tr '\n' ' ' | cut -c1-120)"
             fi
           fi
 

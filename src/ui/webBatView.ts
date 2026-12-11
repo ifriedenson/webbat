@@ -66,6 +66,11 @@ import { ShortcutsModal } from "./shortcutsModal";
 import { TaskManagerModal, type TaskRow } from "./taskManagerModal";
 import { BookmarksModal } from "./bookmarksModal";
 import { sleepCandidates } from "../core/sleep";
+import { readerTheme } from "../core/readerTheme";
+import { siteStyleCss } from "../core/siteStyle";
+import { mergeBookmarks, parseBookmarksHtml } from "../core/importBookmarks";
+import { AskModal } from "./askModal";
+import { ImportBookmarksModal } from "./importBookmarksModal";
 import type { PageHost } from "../engine/engine";
 import type WebBatPlugin from "../main";
 
@@ -90,6 +95,10 @@ interface Tab {
   muted: boolean;
   /** The page was unloaded to save memory; it reloads when the tab is picked. */
   sleeping: boolean;
+  /** The page's own media is playing, as the engine last reported it. */
+  mediaPlaying: boolean;
+  /** The pane is reading the page aloud. */
+  listening: boolean;
   /** When the tab was last the active one, for the sleep timer. */
   lastActive: number;
 }
@@ -123,6 +132,14 @@ export class WebBatView extends ItemView {
   private bannerEl!: HTMLElement;
   private bookmarksBarEl!: HTMLElement;
   private bookmarkEl!: HTMLElement;
+  /** Thin line over the pane, drawn above the native page. */
+  private progressEl!: HTMLElement;
+  /** Play/pause chip beside the page while a tab plays sound. */
+  private mediaChipEl!: HTMLElement;
+  private mediaChipTitleEl!: HTMLElement;
+  private mediaChipButton!: HTMLElement;
+  /** Card shown in the pane when a page fails, instead of an empty rectangle. */
+  private errorEl!: HTMLElement;
 
   private unsubscribe: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -381,7 +398,22 @@ export class WebBatView extends ItemView {
 
     this.bannerEl = root.createDiv({ cls: "webbat-banner is-hidden" });
 
+    this.progressEl = root.createDiv({ cls: "webbat-progress is-hidden" });
+
+    this.mediaChipEl = root.createDiv({ cls: "webbat-media-chip is-hidden" });
+    this.mediaChipButton = this.mediaChipEl.createEl("button", {
+      cls: "webbat-media-button",
+      attr: { type: "button", "aria-label": "Pause the page's media", title: "Play or pause the page's media" },
+    });
+    setIcon(this.mediaChipButton, "pause");
+    this.mediaChipTitleEl = this.mediaChipEl.createSpan({ cls: "webbat-media-title", text: "" });
+    this.mediaChipButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      this.togglePageMedia();
+    });
+
     this.viewportEl = root.createDiv({ cls: "webbat-viewport" });
+    this.errorEl = this.viewportEl.createDiv({ cls: "webbat-error is-hidden" });
     this.startEl = this.viewportEl.createDiv({ cls: "webbat-start" });
     this.renderStart();
 
@@ -430,6 +462,28 @@ export class WebBatView extends ItemView {
         void submit();
       }
     });
+
+    // A background image from the vault, drawn behind the start page.
+    const background = (this.plugin.settings.startBackground ?? "").trim();
+    if (background) {
+      const file = this.app.vault.getAbstractFileByPath(normalizePath(background));
+      if (file) {
+        try {
+          const resource = this.app.vault.adapter.getResourcePath(normalizePath(background));
+          this.startEl.style.backgroundImage = `url("${resource.replace(/"/g, '%22')}")`;
+          this.startEl.addClass("has-background");
+        } catch {
+          this.startEl.style.backgroundImage = "";
+          this.startEl.removeClass("has-background");
+        }
+      } else {
+        this.startEl.style.backgroundImage = "";
+        this.startEl.removeClass("has-background");
+      }
+    } else {
+      this.startEl.style.backgroundImage = "";
+      this.startEl.removeClass("has-background");
+    }
 
     // The start page follows Safari's: favourites, then what you visit most,
     // then what you kept for later. All three come from the vault, not a server.
@@ -623,6 +677,86 @@ export class WebBatView extends ItemView {
     } else {
       this.hideBanner();
     }
+    this.renderPageState(tab);
+  }
+
+  /**
+   * The page's own state, drawn where the native view cannot cover it.
+   *
+   * A load shows a thin progress line; a failure shows a card with the reason
+   * and a retry; a tab that plays sound shows a play/pause chip.
+   */
+  private renderPageState(tab: Tab | null): void {
+    const loading = !!tab?.loading && !!tab.url && tab.url !== START_URL && !tab.error;
+    this.progressEl?.toggleClass("is-hidden", !loading);
+    this.renderMediaChip();
+
+    const message = tab?.error ?? "";
+    const showError = !!message && !!tab?.url && tab.url !== START_URL;
+    if (!this.errorEl) return;
+    this.errorEl.toggleClass("is-hidden", !showError);
+    if (!showError) {
+      if (this.errorEl.dataset.message) {
+        this.errorEl.empty();
+        this.errorEl.dataset.message = "";
+      }
+      return;
+    }
+    if (this.errorEl.dataset.message === message) return;
+    this.errorEl.dataset.message = message;
+    this.errorEl.empty();
+    const card = this.errorEl.createDiv({ cls: "webbat-error-card" });
+    card.createEl("h4", { text: "This page did not load" });
+    card.createEl("p", { cls: "webbat-error-text", text: message });
+    card.createEl("p", { cls: "webbat-error-url", text: prettyUrl(tab?.url ?? "") });
+    const buttons = card.createDiv({ cls: "webbat-modal-buttons" });
+    const retry = buttons.createEl("button", { cls: "mod-cta", text: "Try again", attr: { type: "button" } });
+    retry.addEventListener("click", () => this.retryPage());
+    const start = buttons.createEl("button", { text: "Start page", attr: { type: "button" } });
+    start.addEventListener("click", () => void this.goHome());
+  }
+
+  /** Try the failed address again, without the cache. */
+  private retryPage(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) return;
+    tab.error = null;
+    tab.loading = true;
+    this.renderToolbar();
+    host.reload(true);
+    this.queueSync();
+  }
+
+  private renderMediaChip(): void {
+    if (!this.mediaChipEl) return;
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    const show =
+      !!tab && !!host && (tab.mediaPlaying || tab.audible) && !!tab.url && tab.url !== START_URL && !tab.sleeping;
+    this.mediaChipEl.toggleClass("is-hidden", !show);
+    if (!show || !tab) return;
+    this.mediaChipTitleEl.setText(tab.title || prettyUrl(tab.url));
+    setIcon(this.mediaChipButton, tab.mediaPlaying ? "pause" : "play");
+    this.mediaChipButton.setAttr("aria-label", tab.mediaPlaying ? "Pause the page's media" : "Play the page's media");
+  }
+
+  /** Play or pause the page's own media elements. */
+  private togglePageMedia(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) return;
+    host.media(tab.mediaPlaying ? "pause" : "play");
+  }
+
+  /** The vault's theme, when the setting says to follow it. */
+  private vaultDark(): boolean {
+    return this.plugin.settings.followObsidianTheme === true && this.plugin.vaultIsDark();
+  }
+
+  /** The search template the picker chose. */
+  private searchTemplate(): string {
+    return this.plugin.searchTemplate();
   }
 
   private showBanner(text: string): void {
@@ -655,7 +789,7 @@ export class WebBatView extends ItemView {
       ...this.plugin.hostOptions(privateTab),
       // Night mode comes from three places: this page's own switch, the site's
       // rule, and the global setting. tab.dark keeps only the explicit choice.
-      dark: explicitDark || rules.dark || this.plugin.settings.darkPages,
+      dark: explicitDark || rules.dark || this.plugin.settings.darkPages || this.vaultDark(),
       rules,
     });
     if (!host) {
@@ -684,6 +818,8 @@ export class WebBatView extends ItemView {
       audible: false,
       muted: false,
       sleeping: false,
+      mediaPlaying: false,
+      listening: false,
       lastActive: Date.now(),
     };
     this.tabs.push(tab);
@@ -880,6 +1016,15 @@ export class WebBatView extends ItemView {
     );
     menu.addItem((item) =>
       item
+        .setTitle("Close other tabs")
+        .setIcon("x-circle")
+        .onClick(async () => {
+          this.activateTab(id);
+          await this.closeOtherTabs();
+        }),
+    );
+    menu.addItem((item) =>
+      item
         .setTitle(tab.muted ? "Unmute tab" : "Mute tab")
         .setIcon(tab.muted ? "volume-x" : "volume-2")
         .onClick(() => this.toggleMute(id)),
@@ -946,7 +1091,7 @@ export class WebBatView extends ItemView {
 
   async navigate(raw: string, options: { newTab?: boolean; explicit?: boolean } = {}): Promise<void> {
     const target = normalizeInput(raw, {
-      searchTemplate: this.plugin.settings.searchTemplate,
+      searchTemplate: this.searchTemplate(),
       allowFileUrls: this.plugin.settings.allowFileUrls,
     });
     if (!target) {
@@ -1007,7 +1152,7 @@ export class WebBatView extends ItemView {
     );
 
     const typed = normalizeInput(query, {
-      searchTemplate: this.plugin.settings.searchTemplate,
+      searchTemplate: this.searchTemplate(),
       allowFileUrls: this.plugin.settings.allowFileUrls,
     });
     if (query && typed) {
@@ -1035,7 +1180,7 @@ export class WebBatView extends ItemView {
       this.suggestTimer = null;
     }
     if (!this.plugin.settings.searchSuggestions || query.length < 2) return;
-    const endpoint = suggestionEndpoint(this.plugin.settings.searchTemplate);
+    const endpoint = suggestionEndpoint(this.searchTemplate());
     if (!endpoint) return;
     const token = ++this.suggestToken;
     this.suggestTimer = window.setTimeout(() => {
@@ -1058,7 +1203,7 @@ export class WebBatView extends ItemView {
       this.suggestions = mergeSuggestions(
         this.suggestions,
         phrases,
-        (phrase) => buildSearchUrl(phrase, this.plugin.settings.searchTemplate),
+        (phrase) => buildSearchUrl(phrase, this.searchTemplate()),
         8,
       );
       this.renderSuggestions();
@@ -1514,6 +1659,8 @@ export class WebBatView extends ItemView {
         this.plugin.setSiteRules(host, { ...EMPTY_RULES });
         this.applyRulesToTabs();
       },
+      style: this.plugin.siteStyleFor(host),
+      onStyle: (style) => this.plugin.setSiteStyle(host, style),
     }).open();
   }
 
@@ -1534,10 +1681,43 @@ export class WebBatView extends ItemView {
       new Notice(`${PLUGIN_NAME}: open an article first.`);
       return;
     }
-    host.reader({
+    host.reader(this.readerOptions());
+  }
+
+  /** Text size, column width and the theme's three colours. */
+  private readerOptions(): {
+    fontSize: number;
+    width: number;
+    background: string;
+    color: string;
+    link: string;
+  } {
+    const theme = readerTheme(this.plugin.settings.readerTheme);
+    return {
       fontSize: this.plugin.settings.readerFontSize,
       width: this.plugin.settings.readerWidth,
-    });
+      background: theme.background,
+      color: theme.color,
+      link: theme.link,
+    };
+  }
+
+  /**
+   * Turn reader mode on by itself when the page looks like an article.
+   *
+   * The page answers two questions: is there an article element, and is there
+   * enough text to be worth reading? Both have to be true.
+   */
+  private async maybeAutoReader(tab: Tab): Promise<void> {
+    if (!this.plugin.settings.autoReader || tab.reader || tab.private) return;
+    if (!/^https?:/i.test(tab.url)) return;
+    const host = this.hosts.get(tab.id);
+    if (!host) return;
+    const check = await host.article();
+    if (!check || !check.article || check.length < 500) return;
+    if (tab.reader) return;
+    host.reader(this.readerOptions());
+    new Notice(`${PLUGIN_NAME}: reader mode turned on for this article.`);
   }
 
   // ------------------------------------------------- reading list and groups
@@ -1628,7 +1808,7 @@ export class WebBatView extends ItemView {
     const rules = this.plugin.rulesForUrl(tab.url);
     const host = engine.createHost(tab.id, {
       ...this.plugin.hostOptions(tab.private),
-      dark: tab.dark || rules.dark || this.plugin.settings.darkPages,
+      dark: tab.dark || rules.dark || this.plugin.settings.darkPages || this.vaultDark(),
       rules,
     });
     if (!host) return;
@@ -1694,7 +1874,12 @@ export class WebBatView extends ItemView {
         active: tab.id === this.activeId,
       };
     });
-    new TaskManagerModal(this.app, rows, (id) => this.sleepTab(id)).open();
+    new TaskManagerModal(
+      this.app,
+      rows,
+      (id) => this.sleepTab(id),
+      (id) => this.endProcess(id),
+    ).open();
   }
 
   showBookmarksManager(): void {
@@ -1736,8 +1921,25 @@ export class WebBatView extends ItemView {
       if (!host) continue;
       const rules = this.plugin.rulesForUrl(tab.url);
       host.setRules(rules);
-      host.setDark(tab.dark || this.plugin.settings.darkPages || rules.dark);
+      host.setDark(tab.dark || this.plugin.settings.darkPages || rules.dark || this.vaultDark());
+      this.applySiteStyle(tab);
     }
+  }
+
+  /** Put every tab's custom stylesheet back. */
+  applySiteStyles(): void {
+    for (const tab of this.tabs) this.applySiteStyle(tab);
+  }
+
+  /** One tab's font and colour overrides, as a stylesheet the engine inserts. */
+  private applySiteStyle(tab: Tab): void {
+    const host = this.hosts.get(tab.id);
+    if (!host) return;
+    if (!/^https?:/i.test(tab.url)) {
+      host.setStyle("");
+      return;
+    }
+    host.setStyle(siteStyleCss(this.plugin.siteStyleFor(tab.url)));
   }
 
   async capturePage(): Promise<string | null> {
@@ -1804,6 +2006,12 @@ export class WebBatView extends ItemView {
       );
       menu.addItem((item) =>
         item
+          .setTitle("Open link in background tab")
+          .setIcon("plus")
+          .onClick(() => void this.openBackgroundTab(target.linkUrl)),
+      );
+      menu.addItem((item) =>
+        item
           .setTitle("Open link in private tab")
           .setIcon("eye-off")
           .onClick(() => void this.newPrivateTab(target.linkUrl)),
@@ -1859,7 +2067,7 @@ export class WebBatView extends ItemView {
           .setTitle(`Search the web for "${trimForMenu(target.selectionText)}"`)
           .setIcon("search")
           .onClick(() =>
-            void this.navigate(buildSearchUrl(target.selectionText, this.plugin.settings.searchTemplate)),
+            void this.navigate(buildSearchUrl(target.selectionText, this.searchTemplate())),
           ),
       );
       menu.addItem((item) =>
@@ -1901,6 +2109,27 @@ export class WebBatView extends ItemView {
         .setTitle("Save page as Markdown note")
         .setIcon("file-text")
         .onClick(() => void this.clip("page", true)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Save page as an HTML file")
+        .setIcon("save")
+        .onClick(() => void this.savePageHtml()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Print this page").setIcon("printer").onClick(() => this.printPage()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Capture the whole page")
+        .setIcon("camera")
+        .onClick(() => void this.captureFullPage()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle(tab.listening ? "Stop reading this page" : "Listen to this page")
+        .setIcon(tab.listening ? "volume-x" : "volume-2")
+        .onClick(() => this.toggleListen()),
     );
     menu.addItem((item) =>
       item
@@ -2018,9 +2247,33 @@ export class WebBatView extends ItemView {
     );
     menu.addItem((item) =>
       item
+        .setTitle("Capture the whole page")
+        .setIcon("camera")
+        .onClick(() => void this.captureFullPage()),
+    );
+    menu.addItem((item) =>
+      item
         .setTitle("Copy page text as Markdown")
         .setIcon("clipboard")
         .onClick(() => void this.copyPageMarkdown()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Print this page").setIcon("printer").onClick(() => this.printPage()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Save page as an HTML file")
+        .setIcon("save")
+        .onClick(() => void this.savePageHtml()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle(this.activeTab()?.listening ? "Stop reading this page" : "Listen to this page")
+        .setIcon("volume-2")
+        .onClick(() => this.toggleListen()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Import a bookmarks file").setIcon("upload").onClick(() => this.showImportBookmarks()),
     );
     menu.addSeparator();
     menu.addItem((item) =>
@@ -2094,6 +2347,8 @@ export class WebBatView extends ItemView {
       event.type === "download-dir" ||
       // The plugin answers permission questions and offers to save logins.
       event.type === "permission-ask" ||
+      // A download question is answered by the plugin, which owns the vault path.
+      event.type === "download-ask" ||
       event.type === "login-captured"
     ) {
       return;
@@ -2104,11 +2359,16 @@ export class WebBatView extends ItemView {
     switch (event.type) {
       case "loading-start":
         tab.loading = true;
+        tab.error = null;
         break;
       case "loading-stop":
         tab.loading = false;
         this.recordHistory(tab);
         this.fillSavedLogin(tab);
+        // An injected stylesheet lives with the page, so it is put back after
+        // every load rather than once per tab.
+        this.applySiteStyle(tab);
+        void this.maybeAutoReader(tab);
         break;
       case "navigated":
         tab.url = event.url === "about:blank" ? START_URL : event.url;
@@ -2144,9 +2404,27 @@ export class WebBatView extends ItemView {
       case "blocked":
         new Notice(`${PLUGIN_NAME}: blocked a navigation. ${event.reason}`);
         break;
-      case "popup":
-        // window.open and target=_blank become a real tab of this pane.
-        void this.newTab(event.url, true);
+      case "popup": {
+        // window.open and target=_blank become a real tab of this pane. With
+        // the question on, the tab waits for an answer first.
+        const url = event.url;
+        if (!this.plugin.settings.askPopups) {
+          void this.newTab(url, true);
+          return;
+        }
+        new AskModal(this.app, {
+          title: `${PLUGIN_NAME}: allow this popup?`,
+          body: `The page asked to open ${prettyUrl(url)}. Opening it here adds one tab of this pane; nothing else happens.`,
+          detail: url,
+          confirmText: "Open it",
+          cancelText: "Block it",
+          onConfirm: () => void this.newTab(url, true),
+        }).open();
+        return;
+      }
+      case "media":
+        tab.mediaPlaying = event.playing;
+        this.renderToolbar();
         return;
       case "popup-blocked":
         new Notice(
@@ -2155,7 +2433,11 @@ export class WebBatView extends ItemView {
         return;
       case "crashed":
         tab.loading = false;
-        tab.error = `${PLUGIN_NAME}: this tab's page crashed (${event.reason}). Reload to try again.`;
+        // A crash we asked for from the task manager keeps that message: it
+        // says why the page stopped, which the generic one cannot.
+        if (!/process was ended/.test(tab.error ?? "")) {
+          tab.error = `${PLUGIN_NAME}: this tab's page crashed (${event.reason}). Reload to try again.`;
+        }
         break;
       case "zoom":
         tab.zoom = event.zoom;
@@ -2248,8 +2530,17 @@ export class WebBatView extends ItemView {
       this.intersectionObserver.observe(this.viewportEl);
     }
     if (typeof MutationObserver !== "undefined") {
-      this.bodyObserver = new MutationObserver(() => this.syncBounds());
-      this.bodyObserver.observe(document.body, { childList: true });
+      this.bodyObserver = new MutationObserver(() => {
+        if (this.plugin.settings.followObsidianTheme) this.applyRulesToTabs();
+        this.syncBounds();
+      });
+      // The theme is a class on Obsidian's body, so the class is watched as well
+      // as the children: a theme change is the only time night mode moves.
+      this.bodyObserver.observe(document.body, {
+        childList: true,
+        attributes: true,
+        attributeFilter: ["class"],
+      });
     }
   }
 
@@ -2329,6 +2620,195 @@ export class WebBatView extends ItemView {
     });
   }
 
+  // ------------------------------------------------- 0.5.0 pane actions
+
+  /** Open a link without taking the pane away from the page being read. */
+  async openBackgroundTab(url: string): Promise<void> {
+    const tab = await this.newTab(url, false);
+    if (tab) new Notice(`${PLUGIN_NAME}: opened ${prettyUrl(url)} in a background tab.`);
+  }
+
+  /** Close every tab but this one. Pinned tabs stay, as in Chrome. */
+  async closeOtherTabs(): Promise<void> {
+    const keep = new Set(this.tabs.filter((tab) => tab.pinned || tab.id === this.activeId).map((tab) => tab.id));
+    const doomed = this.tabs.filter((tab) => !keep.has(tab.id)).map((tab) => tab.id);
+    if (doomed.length === 0) {
+      new Notice(`${PLUGIN_NAME}: there is no other tab to close.`);
+      return;
+    }
+    for (const id of doomed) await this.closeTab(id);
+    const pinned = this.tabs.filter((tab) => tab.pinned).length;
+    new Notice(
+      `${PLUGIN_NAME}: closed ${doomed.length} other tab(s)${pinned > 0 ? `; ${pinned} pinned stayed` : ""}.`,
+    );
+  }
+
+  /** Electron's print call: the system dialog, which the pane cannot draw itself. */
+  printPage(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    if (!host.print()) {
+      new Notice(`${PLUGIN_NAME}: this engine could not open the print dialog.`);
+    }
+  }
+
+  /** Chromium's own page save, into one HTML file in the vault. */
+  async savePageHtml(): Promise<string | null> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return null;
+    }
+    const folder = this.plugin.settings.clipFolder;
+    await this.ensureFolder(folder);
+    const label = sanitizeFilename(hostKey(tab.url) || "page");
+    const stamp = dateStamp(new Date());
+    const base = normalizePath(folder ? `${folder}/${stamp} ${label}` : `${stamp} ${label}`);
+    let path = `${base}.html`;
+    for (let index = 2; this.app.vault.getAbstractFileByPath(path); index++) {
+      path = `${base} ${index}.html`;
+    }
+    const absolute = this.plugin.vaultAbsolutePath(path);
+    if (!absolute) {
+      new Notice(`${PLUGIN_NAME}: this vault has no folder on disk, so the page could not be saved.`);
+      return null;
+    }
+    const ok = await host.savePage(absolute);
+    if (!ok) {
+      new Notice(`${PLUGIN_NAME}: this engine could not save the page.`);
+      return null;
+    }
+    // The file is written by Chromium, so the vault index learns about it here.
+    await this.app.vault.adapter.stat(normalizePath(folder)).catch(() => undefined);
+    new Notice(`${PLUGIN_NAME}: saved the page as ${path}`);
+    return path;
+  }
+
+  /** Read the page aloud, or stop reading it. */
+  toggleListen(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    if (tab.listening) {
+      host.stopSpeak();
+      tab.listening = false;
+      this.renderToolbar();
+      new Notice(`${PLUGIN_NAME}: stopped reading the page.`);
+      return;
+    }
+    void this.startListening(tab, host);
+  }
+
+  private async startListening(tab: Tab, host: PageHost): Promise<void> {
+    const snapshot = await host.snapshot();
+    const text = snapshot
+      ? (snapshot.selection.trim() || htmlToMarkdown(snapshot.html)).replace(/[#*_>`\[\]()]/g, " ").replace(/\s+/g, " ").trim()
+      : "";
+    if (text.length < 40) {
+      new Notice(`${PLUGIN_NAME}: this page has no text to read aloud.`);
+      return;
+    }
+    host.speak(text);
+    tab.listening = true;
+    this.renderToolbar();
+    new Notice(`${PLUGIN_NAME}: reading this page aloud. The same command stops it.`);
+  }
+
+  /**
+   * A screenshot of the whole page: scroll one screenful at a time, capture
+   * each, then draw them into one canvas. The tail is cropped so the last
+   * screenful does not repeat what the one before it already showed.
+   */
+  async captureFullPage(): Promise<string | null> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return null;
+    }
+    // A modal or a menu hides the page, and a hidden page captures as empty.
+    // Give the pane its rectangle back before the first screenful.
+    this.queueSync();
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+    const size = (await host.pageSize()) ?? (await host.pageSize());
+    if (!size) {
+      new Notice(`${PLUGIN_NAME}: this engine could not measure the page.`);
+      return null;
+    }
+    const viewport = size.viewport || this.viewportEl.clientHeight || 800;
+    const step = Math.max(200, viewport - 4);
+    const shots: string[] = [];
+    for (let y = 0; y < size.height && shots.length < 60; y += step) {
+      host.scrollTo(y);
+      await new Promise((resolve) => window.setTimeout(resolve, 220));
+      const png = await host.capture();
+      if (png) shots.push(png);
+    }
+    host.scrollTo(0);
+    if (shots.length === 0) {
+      new Notice(`${PLUGIN_NAME}: this engine could not capture the page.`);
+      return null;
+    }
+    const stitched = await stitchShots(shots, viewport, size.height, step);
+    if (!stitched) {
+      new Notice(`${PLUGIN_NAME}: the screenfuls could not be stitched into one image.`);
+      return null;
+    }
+    const folder = this.plugin.settings.captureFolder;
+    await this.ensureFolder(folder);
+    const label = sanitizeFilename(hostKey(tab.url) || "page");
+    const stamp = dateStamp(new Date());
+    const base = normalizePath(folder ? `${folder}/${stamp} ${label} full` : `${stamp} ${label} full`);
+    let path = `${base}.png`;
+    for (let index = 2; this.app.vault.getAbstractFileByPath(path); index++) {
+      path = `${base} ${index}.png`;
+    }
+    const file = await this.app.vault.createBinary(path, base64Bytes(stitched));
+    new Notice(`${PLUGIN_NAME}: whole page saved to ${file.path} (${shots.length} screenfuls).`);
+    return file.path;
+  }
+
+  /** A browser's exported bookmarks file, merged into this vault's list. */
+  showImportBookmarks(): void {
+    new ImportBookmarksModal(this.app, {
+      onImport: (html) => {
+        const imported = parseBookmarksHtml(html);
+        const merged = mergeBookmarks(this.plugin.settings.bookmarks, imported);
+        this.plugin.settings.bookmarks = merged.bookmarks;
+        void this.plugin.saveSettings();
+        new Notice(
+          `${PLUGIN_NAME}: imported ${merged.added} bookmark(s); ${merged.skipped} were already there or not readable.`,
+        );
+        this.renderStart();
+        this.renderBookmarksBar();
+        this.renderToolbar();
+      },
+    }).open();
+  }
+
+  /** End one tab's renderer, leaving the tab in place with a reload offer. */
+  endProcess(id: string): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    const host = tab ? this.hosts.get(id) : null;
+    if (!tab || !host) return;
+    host.crash();
+    tab.loading = false;
+    tab.mediaPlaying = false;
+    tab.error = `${PLUGIN_NAME}: this tab's process was ended from the task manager.`;
+    this.renderTabs();
+    this.renderToolbar();
+    this.queueSync();
+    new Notice(`${PLUGIN_NAME}: ended the process for this tab. Try again reloads it.`);
+  }
+
   // ------------------------------------------------------------------ tabs
 
   private onTabDragOver(event: DragEvent): void {
@@ -2359,6 +2839,53 @@ export class WebBatView extends ItemView {
       if (clientX < box.left + box.width / 2) return index;
     }
     return tabs.length;
+  }
+}
+
+/**
+ * Draw the captured screenfuls into one PNG.
+ *
+ * Each image is wider and taller than the CSS viewport by the device scale
+ * factor, so the step is scaled the same way. The last screenful is cropped to
+ * what is left of the page, which stops the tail appearing twice.
+ */
+async function stitchShots(
+  shots: string[],
+  viewport: number,
+  pageHeight: number,
+  step: number,
+): Promise<string | null> {
+  try {
+    const images: HTMLImageElement[] = [];
+    for (const data of shots) {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error("a screenful could not be read as an image"));
+      });
+      images.push(image);
+    }
+    const first = images[0];
+    const scale = viewport > 0 ? first.naturalHeight / viewport : 1;
+    const width = first.naturalWidth;
+    const height = Math.min(32000, Math.max(first.naturalHeight, Math.round(pageHeight * scale)));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    for (let index = 0; index < images.length; index++) {
+      const image = images[index];
+      const offset = Math.round(index * step * scale);
+      const slice = Math.min(image.naturalHeight, height - offset);
+      if (slice <= 0) break;
+      context.drawImage(image, 0, 0, image.naturalWidth, slice, 0, offset, image.naturalWidth, slice);
+    }
+    const url = canvas.toDataURL("image/png");
+    return url.slice(url.indexOf(",") + 1);
+  } catch {
+    return null;
   }
 }
 

@@ -1,9 +1,9 @@
 {
   "id": "webbat",
   "name": "WebBat",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minAppVersion": "1.7.0",
-  "description": "A real Chromium browser in a pane beside your notes: pinnable tabs, history, bookmark folders, site settings, night and reader mode, downloads, logins, and clipping pages into Markdown notes.",
+  "description": "A real Chromium browser in a pane beside your notes: pinnable tabs, history, bookmark folders, site settings, night and reader mode, downloads, logins, printing, importing bookmarks, and clipping pages into Markdown notes.",
   "author": "Isaac",
   "isDesktopOnly": true
 }

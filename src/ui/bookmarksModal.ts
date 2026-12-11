@@ -1,5 +1,14 @@
 import { App, Modal, Notice, setIcon } from "obsidian";
-import { deleteFolder, folderCounts, removeBookmark, renameFolder } from "../core/bookmarks";
+import {
+  deleteFolder,
+  folderCounts,
+  foldersOf,
+  normalizeFolder,
+  removeBookmark,
+  renameFolder,
+} from "../core/bookmarks";
+import { mergeBookmarks, parseBookmarksHtml } from "../core/importBookmarks";
+import { ImportBookmarksModal } from "./importBookmarksModal";
 import { prettyUrl } from "../core/url";
 import { PLUGIN_NAME } from "../constants";
 import type WebBatPlugin from "../main";
@@ -14,11 +23,29 @@ export class BookmarksModal extends Modal {
   private readonly plugin: WebBatPlugin;
   private readonly openUrl: (url: string) => void;
   private renaming: string | null = null;
+  /** The bookmark whose title and folder are being edited, by URL. */
+  private editing: string | null = null;
 
   constructor(app: App, plugin: WebBatPlugin, openUrl: (url: string) => void) {
     super(app);
     this.plugin = plugin;
     this.openUrl = openUrl;
+  }
+
+  /** Read a browser's export and merge it, without moving what is already here. */
+  private showImport(): void {
+    new ImportBookmarksModal(this.app, {
+      onImport: (html) => {
+        const imported = parseBookmarksHtml(html);
+        const merged = mergeBookmarks(this.plugin.settings.bookmarks, imported);
+        this.plugin.settings.bookmarks = merged.bookmarks;
+        void this.plugin.saveSettings();
+        new Notice(
+          `${PLUGIN_NAME}: imported ${merged.added} bookmark(s); ${merged.skipped} were already there or not readable.`,
+        );
+        this.render();
+      },
+    }).open();
   }
 
   override onOpen(): void {
@@ -42,6 +69,14 @@ export class BookmarksModal extends Modal {
           ? "No bookmarks yet. Use the star in the toolbar to keep a page."
           : `${bookmarks.length} bookmarks in ${folderCounts(bookmarks).length} folders. Stored in this vault's plugin data.`,
     });
+
+    const tools = contentEl.createDiv({ cls: "webbat-bm-tools" });
+    const importButton = tools.createEl("button", {
+      cls: "webbat-bm-import",
+      text: "Import a bookmarks file",
+      attr: { type: "button" },
+    });
+    importButton.addEventListener("click", () => this.showImport());
 
     for (const { folder, count } of folderCounts(bookmarks)) {
       const section = contentEl.createDiv({ cls: "webbat-bm-folder" });
@@ -112,6 +147,15 @@ export class BookmarksModal extends Modal {
           this.close();
         });
         row.createSpan({ cls: "webbat-bm-url", text: prettyUrl(bookmark.url) });
+        const edit = row.createEl("button", {
+          cls: "webbat-bm-edit webbat-icon-button",
+          attr: { type: "button", "aria-label": "Edit this bookmark", title: "Edit title or folder" },
+        });
+        setIcon(edit, "pencil");
+        edit.addEventListener("click", () => {
+          this.editing = bookmark.url;
+          this.render();
+        });
         const remove = row.createEl("button", {
           cls: "webbat-icon-button",
           attr: { type: "button", "aria-label": "Delete this bookmark", title: "Delete bookmark" },
@@ -122,6 +166,51 @@ export class BookmarksModal extends Modal {
           void this.plugin.saveSettings();
           this.render();
         });
+
+        if (this.editing === bookmark.url) {
+          const form = section.createDiv({ cls: "webbat-bm-editform" });
+          const title = form.createEl("input", {
+            type: "text",
+            cls: "webbat-bm-edittitle",
+            attr: { placeholder: "Title", "aria-label": "Bookmark title", maxlength: "200" },
+          });
+          title.value = bookmark.title;
+          const folderInput = form.createEl("input", {
+            type: "text",
+            cls: "webbat-bm-editfolder",
+            attr: {
+              placeholder: "Folder",
+              "aria-label": "Bookmark folder",
+              maxlength: "60",
+              list: "webbat-bm-folders",
+            },
+          });
+          folderInput.value = normalizeFolder(bookmark.folder);
+          const list = form.createEl("datalist", { attr: { id: "webbat-bm-folders" } });
+          for (const name of foldersOf(bookmarks)) list.createEl("option", { attr: { value: name } });
+          const save = form.createEl("button", { cls: "mod-cta", text: "Save", attr: { type: "button" } });
+          const commit = (): void => {
+            const nextTitle = title.value.trim() || bookmark.title || bookmark.url;
+            const nextFolder = normalizeFolder(folderInput.value);
+            this.plugin.settings.bookmarks = this.plugin.settings.bookmarks.map((entry) =>
+              entry.url === bookmark.url ? { ...entry, title: nextTitle, folder: nextFolder } : entry,
+            );
+            this.editing = null;
+            void this.plugin.saveSettings();
+            new Notice(`${PLUGIN_NAME}: bookmark updated.`);
+            this.render();
+          };
+          save.addEventListener("click", commit);
+          for (const field of [title, folderInput]) {
+            field.addEventListener("keydown", (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commit();
+              }
+            });
+          }
+          title.focus();
+        }
       }
     }
   }

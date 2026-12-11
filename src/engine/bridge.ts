@@ -56,6 +56,20 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
     state.active = 0;
   }
 
+  // Same-origin frames are searched too, so a match inside one is found. A
+  // cross-origin frame cannot be read, and is skipped.
+  function frameDocs() {
+    var docs = [document];
+    var frames = document.querySelectorAll("iframe,frame");
+    for (var f = 0; f < frames.length; f++) {
+      try {
+        var inner = frames[f].contentDocument;
+        if (inner && inner.body) { docs.push(inner); }
+      } catch (e) {}
+    }
+    return docs;
+  }
+
   if (!text) { clear(); return { matches: 0, active: 0 }; }
   if (opts.restart || (state.marks && state.marks.length > 0 && state.text !== text)) {
     clear();
@@ -65,9 +79,16 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
   if (!state.marks || state.marks.length === 0) {
     var needle = String(text);
     var lower = needle.toLowerCase();
-    var root = document.body || document.documentElement;
-    if (!root) { return { matches: 0, active: 0 }; }
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    var roots = [];
+    var docs = frameDocs();
+    for (var d = 0; d < docs.length; d++) {
+      var body = docs[d].body || docs[d].documentElement;
+      if (body) { roots.push(body); }
+    }
+    if (roots.length === 0) { return { matches: 0, active: 0 }; }
+    var targets = [];
+    for (var r = 0; r < roots.length; r++) {
+    var walker = document.createTreeWalker(roots[r], NodeFilter.SHOW_TEXT, {
       acceptNode: function (node) {
         if (!node.nodeValue || node.nodeValue.toLowerCase().indexOf(lower) === -1) {
           return NodeFilter.FILTER_REJECT;
@@ -81,9 +102,9 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
         return NodeFilter.FILTER_ACCEPT;
       }
     });
-    var targets = [];
     var node;
     while ((node = walker.nextNode())) { targets.push(node); }
+    }
 
     for (var n = 0; n < targets.length; n++) {
       var target = targets[n];
@@ -96,7 +117,8 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
       while ((found = haystack.indexOf(lower, index)) !== -1) {
         any = true;
         if (found > index) { fragment.appendChild(document.createTextNode(value.slice(index, found))); }
-        var mark = document.createElement("mark");
+        var owner = target.ownerDocument || document;
+        var mark = owner.createElement("mark");
         mark.textContent = value.slice(found, found + needle.length);
         mark.style.backgroundColor = "#ffe082";
         mark.style.color = "#1a1a1a";
@@ -138,6 +160,11 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
   var opts = options || {};
   var fontSize = Number(opts.fontSize) > 0 ? Math.min(28, Math.max(14, Number(opts.fontSize))) : 19;
   var width = Number(opts.width) > 0 ? Math.min(1000, Math.max(420, Number(opts.width))) : 672;
+  // The theme is three colours chosen by the plugin, so the reader matches the
+  // setting rather than one hard-coded page.
+  var background = typeof opts.background === "string" && opts.background ? opts.background : "#fbfbf8";
+  var color = typeof opts.color === "string" && opts.color ? opts.color : "#1b1b1b";
+  var link = typeof opts.link === "string" && opts.link ? opts.link : "#1d4ed8";
   var state = window.__webbatReader;
   if (state && state.on) {
     try {
@@ -183,7 +210,7 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
 
   var frame = document.createElement("div");
   frame.setAttribute("data-webbat-reader", "1");
-  frame.style.cssText = "max-width:" + width + "px;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:" + fontSize + "px;line-height:1.7;color:#1b1b1b;background:#fbfbf8;";
+  frame.style.cssText = "max-width:" + width + "px;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:" + fontSize + "px;line-height:1.7;color:" + color + ";background:" + background + ";";
   var heading = document.createElement("h1");
   heading.textContent = String(document.title || "");
   heading.style.cssText = "font-size:1.9rem;line-height:1.25;margin:0 0 1.5rem;";
@@ -201,7 +228,7 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
     } else if (tag === "BLOCKQUOTE") {
       inner[n].style.cssText = "margin:1.5rem 0;padding-left:1rem;border-left:3px solid #d8d8cf;color:#4a4a45;";
     } else if (tag === "A") {
-      inner[n].style.cssText = "color:#1d4ed8;";
+      inner[n].style.cssText = "color:" + link + ";";
     }
   }
   frame.appendChild(body);
@@ -216,8 +243,8 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
     };
     document.body.innerHTML = "";
     document.body.appendChild(frame);
-    document.body.style.backgroundColor = "#fbfbf8";
-    document.body.style.color = "#1b1b1b";
+    document.body.style.backgroundColor = background;
+    document.body.style.color = color;
     document.title = String(document.title || "") + " (reader)";
   } catch (e) {
     window.__webbatReader = { on: false };
@@ -335,6 +362,13 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
   var downloads = new Map();
   var downloadStarted = new Map();
   var pendingPermissions = new Map();
+  // The session each download came from, so a re-fetch can be asked of it.
+  var downloadSessions = new Map();
+  // The answer waiting for the next will-download: Chromium only accepts a
+  // save path inside that callback, so an answered download is fetched again.
+  var pendingAnswer = null;
+  // Items dropped on purpose, so their "done" cannot overwrite the new record.
+  var supersededItems = new WeakSet();
   var permissionDecisions = config.permissionDecisions || {};
   var siteRules = {};
   var seq = 0;
@@ -342,6 +376,10 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
   var permissionSeq = 0;
   var MAX_EVENTS = 2000;
   var rememberLogins = config.rememberLogins === true;
+  // Where downloads go. Empty means the system's Downloads folder.
+  var downloadDir = String(config.downloadDir || "");
+  // When true, a download is paused until the plugin answers with a path.
+  var askDownloads = config.askDownloads === true;
   var PERMISSION_TIMEOUT = 30000;
   var takenDownloadNames = new Set();
 
@@ -371,8 +409,10 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
   } catch (e) { naming = null; }
 
   function chooseSavePath(filename) {
-    var directory = "";
-    try { directory = String(app.getPath("downloads") || ""); } catch (e) { return ""; }
+    var directory = downloadDir;
+    if (!directory) {
+      try { directory = String(app.getPath("downloads") || ""); } catch (e) { return ""; }
+    }
     if (!directory || !naming || !naming.sanitize || !naming.unique) { return ""; }
     var base = naming.sanitize(String(filename || "download"));
     var prefix = directory.replace(/[\\/]+$/, "");
@@ -558,20 +598,38 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
     });
 
     ses.on("will-download", function (event, item) {
-      var id = ++downloadSeq;
+      var reuse = pendingAnswer;
+      pendingAnswer = null;
+      var reuseThis = !!reuse && reuse.url === String(item.getURL() || "");
+      if (!reuseThis) { reuse = null; }
+      var id = reuse ? reuse.id : ++downloadSeq;
       var startedAt = Date.now();
       downloads.set(id, item);
       downloadStarted.set(id, startedAt);
+      downloadSessions.set(id, ses);
       // Chromium needs a save path before the handler returns, otherwise it
       // opens a save dialog (which cannot run here) and cancels the download.
-      try { item.setSavePath(chooseSavePath(item.getFilename())); } catch (e) {}
+      if (reuse) {
+        // The plugin answered the first request: it is the same file, now at
+        // the path the user chose, and it keeps the record's id.
+        try { item.setSavePath(reuse.path); } catch (e) {}
+      } else if (askDownloads) {
+        // Hold the transfer until the plugin says where the file goes.
+        try { item.pause(); } catch (e) {}
+        push({ type: "download-ask", id: id, filename: String(item.getFilename() || "download") });
+      } else {
+        try { item.setSavePath(chooseSavePath(item.getFilename())); } catch (e) {}
+      }
       push({ type: "download", phase: "started", download: downloadSnapshot(item, id, startedAt) });
       item.on("updated", function (e, state) {
+        if (supersededItems.has(item)) { return; }
         push({ type: "download", phase: state === "interrupted" ? "interrupted" : "progressing", download: downloadSnapshot(item, id, startedAt) });
       });
       item.once("done", function (e, state) {
+        if (supersededItems.has(item)) { return; }
         downloads.delete(id);
         downloadStarted.delete(id);
+        downloadSessions.delete(id);
         push({ type: "download", phase: String(state), download: downloadSnapshot(item, id, startedAt) });
       });
     });
@@ -754,6 +812,7 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       dark: options.dark === true || !!(rules && rules.dark),
       darkKey: null,
       readerOn: false,
+      styleKey: null,
       creds: null,
       overrideRules: null
     };
@@ -1027,6 +1086,198 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
         out.push({ hostId: id, pid: pid, memory: memory, cpu: cpu });
       });
       return out;
+    },
+
+    setDownloadDir: function (dir) {
+      downloadDir = String(dir || "");
+      return downloadDir;
+    },
+
+    setAskDownloads: function (on) {
+      askDownloads = !!on;
+      return askDownloads;
+    },
+
+    /** The plugin chose a path for a paused download: write there and resume. */
+    answerDownload: function (id, path) {
+      var item = downloads.get(id);
+      var ses = downloadSessions.get(id);
+      if (!item || !ses) { return false; }
+      var url = "";
+      try { url = String(item.getURL() || ""); } catch (e) { return false; }
+      if (!url) { return false; }
+      // Chromium only takes a save path inside will-download, and the paused
+      // item is past that point. Drop it and fetch the same URL again with the
+      // chosen path waiting for the new item; it keeps this record's id.
+      try { supersededItems.add(item); } catch (e) {}
+      pendingAnswer = { id: id, url: url, path: String(path) };
+      try { item.cancel(); } catch (e) {}
+      try {
+        ses.downloadURL(url);
+        return true;
+      } catch (e) {
+        pendingAnswer = null;
+        return false;
+      }
+    },
+
+    /** Electron's own print call: it opens the system print dialog. */
+    print: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try {
+        entry.wc.print({ silent: false, printBackground: true });
+        return true;
+      } catch (e) { return false; }
+    },
+
+    /** Save the page as one HTML file, the way a browser's "Save page" does. */
+    savePage: function (hostId, token, path) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "saved", hostId: hostId, token: token, ok: false });
+        return;
+      }
+      entry.wc.savePage(String(path), "HTMLOnly").then(function () {
+        push({ type: "saved", hostId: hostId, token: token, ok: true });
+      }).catch(function () {
+        push({ type: "saved", hostId: hostId, token: token, ok: false });
+      });
+    },
+
+    /** Per-site font and colour overrides, as one injected stylesheet. */
+    setStyle: function (hostId, css) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try {
+        if (entry.styleKey) { entry.wc.removeInsertedCSS(entry.styleKey).catch(function () {}); }
+      } catch (e) {}
+      entry.styleKey = null;
+      if (!css) { return true; }
+      try {
+        entry.wc.insertCSS(String(css)).then(function (key) { entry.styleKey = key; }).catch(function () {});
+      } catch (e) { return false; }
+      return true;
+    },
+
+    /** Play, pause or report the page's own media elements. */
+    media: function (hostId, action) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      var script = "(function (action) {" +
+        "var items = Array.prototype.slice.call(document.querySelectorAll('video,audio'));" +
+        "var playing = items.filter(function (el) { return !el.paused && !el.ended; });" +
+        "var target = playing[0] || items[0] || null;" +
+        "if (!target) { return JSON.stringify({ playing: false, title: '', count: 0 }); }" +
+        "if (action === 'pause') { try { target.pause(); } catch (e) {} }" +
+        "if (action === 'play') { try { var p = target.play(); if (p && p.catch) { p.catch(function () {}); } } catch (e) {} }" +
+        "return JSON.stringify({ playing: !target.paused && !target.ended, title: String(document.title || ''), count: items.length });" +
+        "})(" + JSON.stringify(String(action || "state")) + ")";
+      entry.wc.executeJavaScript(script, false).then(function (raw) {
+        var parsed = null;
+        try { parsed = JSON.parse(String(raw)); } catch (e) { parsed = null; }
+        push({
+          type: "media",
+          hostId: hostId,
+          playing: !!(parsed && parsed.playing),
+          title: String((parsed && parsed.title) || ""),
+          count: Number((parsed && parsed.count) || 0)
+        });
+      }).catch(function () {});
+      return true;
+    },
+
+    /** Speak the page's text with the page's own speech synthesis. */
+    speak: function (hostId, text) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      var script = "(function (text) {" +
+        "try {" +
+        "if (!window.speechSynthesis) { return false; }" +
+        "window.speechSynthesis.cancel();" +
+        "var utter = new SpeechSynthesisUtterance(String(text || '').slice(0, 20000));" +
+        "utter.rate = 1;" +
+        "window.speechSynthesis.speak(utter);" +
+        "return true;" +
+        "} catch (e) { return false; }" +
+        "})(" + JSON.stringify(String(text || "")) + ")";
+      entry.wc.executeJavaScript(script, false).catch(function () {});
+      return true;
+    },
+
+    stopSpeak: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.wc.executeJavaScript("(function () { try { window.speechSynthesis.cancel(); return true; } catch (e) { return false; } })()", false).catch(function () {});
+      return true;
+    },
+
+    /** Page size and viewport height, for a full-page screenshot. */
+    pageSize: function (hostId, token) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "size", hostId: hostId, token: token, width: 0, height: 0, viewport: 0 });
+        return;
+      }
+      var script = "(function () { var doc = document.documentElement; return JSON.stringify({ width: Math.max(doc.scrollWidth, document.body ? document.body.scrollWidth : 0), height: Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0), viewport: window.innerHeight }); })()";
+      entry.wc.executeJavaScript(script, false).then(function (raw) {
+        var parsed = null;
+        try { parsed = JSON.parse(String(raw)); } catch (e) { parsed = null; }
+        push({
+          type: "size",
+          hostId: hostId,
+          token: token,
+          width: Number((parsed && parsed.width) || 0),
+          height: Number((parsed && parsed.height) || 0),
+          viewport: Number((parsed && parsed.viewport) || 0)
+        });
+      }).catch(function () {
+        push({ type: "size", hostId: hostId, token: token, width: 0, height: 0, viewport: 0 });
+      });
+    },
+
+    /**
+     * Whether the page looks like an article: an article element and enough
+     * text. The automatic reader mode asks this before it turns itself on.
+     */
+    article: function (hostId, token) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "article", hostId: hostId, token: token, article: false, length: 0 });
+        return;
+      }
+      var script = "(function () {" +
+        "var has = !!document.querySelector('article, [role=article], main article');" +
+        "var text = String(document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();" +
+        "return JSON.stringify({ article: has, length: text.length });" +
+        "})()";
+      entry.wc.executeJavaScript(script, false).then(function (raw) {
+        var parsed = null;
+        try { parsed = JSON.parse(String(raw)); } catch (e) { parsed = null; }
+        push({
+          type: "article",
+          hostId: hostId,
+          token: token,
+          article: !!(parsed && parsed.article),
+          length: Number((parsed && parsed.length) || 0)
+        });
+      }).catch(function () {
+        push({ type: "article", hostId: hostId, token: token, article: false, length: 0 });
+      });
+    },
+
+    scrollTo: function (hostId, y) {
+      var entry = withHost(hostId);
+      if (!entry) { return 0; }
+      entry.wc.executeJavaScript("(function (y) { window.scrollTo(0, y); return window.scrollY; })(" + Number(y || 0) + ")", false).catch(function () {});
+      return Number(y || 0);
+    },
+
+    /** End one page's renderer, the way a task manager's End process does. */
+    crash: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try { entry.wc.forcefullyCrashRenderer(); return true; } catch (e) { return false; }
     },
 
     capture: function (hostId, token) {

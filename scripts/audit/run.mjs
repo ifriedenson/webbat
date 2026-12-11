@@ -435,7 +435,7 @@ async function main() {
 
   // ------------------------------------------------------------------- plugin
   console.log("\nPlugin");
-  await check("Plugin", "WebBat 0.4.0 loads as a community plugin", async () => {
+  await check("Plugin", "WebBat 0.5.0 loads as a community plugin", async () => {
     const loaded = JSON.parse(
       await app(`JSON.stringify({
         name: ${PLUGIN}.manifest.name,
@@ -445,10 +445,10 @@ async function main() {
       })`),
     );
     assert(loaded.id === "webbat", `id was ${loaded.id}`);
-    assert(loaded.version === "0.4.0", `version was ${loaded.version}`);
+    assert(loaded.version === "0.5.0", `version was ${loaded.version}`);
     return `${loaded.name} ${loaded.version} (id ${loaded.id}, desktop only ${loaded.desktopOnly})`;
   });
-  await check("Plugin", "The Chromium engine starts with the 0.4.0 capabilities", async () => {
+  await check("Plugin", "The Chromium engine starts with the 0.5.0 capabilities", async () => {
     const engine = JSON.parse(
       await app(`JSON.stringify({
         kind: ${PLUGIN}.engine.kind,
@@ -1477,6 +1477,515 @@ async function main() {
     return `folders ${JSON.stringify(manager.folders)}, ${manager.rows} bookmarks; docs/${file}`;
   });
 
+  // --------------------------------------------------------------- 0.5.0
+  console.log("\n0.5.0 rows and the usability pass");
+
+  const framed = `${base}/framed`;
+
+  await check("Search engine", "A search engine chosen in settings becomes the address bar's template", async () => {
+    const picked = JSON.parse(
+      await app(`(() => {
+        const plugin = ${PLUGIN};
+        const before = plugin.settings.searchEngine;
+        plugin.settings.searchEngine = 'bing';
+        const bing = plugin.searchTemplate();
+        plugin.settings.searchEngine = 'google';
+        const google = plugin.searchTemplate();
+        plugin.settings.searchEngine = 'custom';
+        plugin.settings.searchTemplate = 'https://search.example/?q={query}';
+        const custom = plugin.searchTemplate();
+        plugin.settings.searchEngine = before;
+        plugin.settings.searchTemplate = 'https://duckduckgo.com/html/?q={query}';
+        return JSON.stringify({ bing, google, custom });
+      })()`),
+    );
+    assert(/bing\.com/.test(picked.bing), `bing picked: ${picked.bing}`);
+    assert(/google\.com/.test(picked.google), `google picked: ${picked.google}`);
+    assert(/search\.example/.test(picked.custom), `custom picked: ${picked.custom}`);
+    return `bing → ${picked.bing.split("?")[0]}, google → ${picked.google.split("?")[0]}, custom kept`;
+  });
+
+  await check("Suggestions", "Up and Down move the address bar selection and Enter opens the row", async () => {
+    await app(`(async () => {
+      const view = ${VIEW};
+      await view.navigate('${alpha}');
+      await new Promise((r) => setTimeout(r, 900));
+      view.focusAddressBar();
+      const input = document.querySelector('.webbat-address');
+      input.value = 'alpha';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`, 30000);
+    await sleep(600);
+    const listed = await app(`${VIEW}.contentEl.querySelectorAll('.webbat-suggest-item').length`);
+    assert(listed >= 1, `the list has ${listed} rows for "alpha"`);
+    const selected = JSON.parse(
+      await app(`(() => {
+        const root = ${VIEW}.contentEl;
+        const input = root.querySelector('.webbat-address');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        const first = root.querySelectorAll('.webbat-suggest-item.is-selected').length;
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        const second = root.querySelectorAll('.webbat-suggest-item.is-selected').length;
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+        const third = root.querySelectorAll('.webbat-suggest-item.is-selected').length;
+        return JSON.stringify({ first, second, third });
+      })()`),
+    );
+    assert(selected.first === 1 && selected.second === 1 && selected.third === 1, `selection counts ${JSON.stringify(selected)}`);
+    const file = await shot("address-suggestions.png");
+    await app(`(() => {
+      const input = ${VIEW}.contentEl.querySelector('.webbat-address');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return true;
+    })()`);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the highlighted suggestion to open" });
+    await sleep(400);
+    const opened = await app(`${VIEW}.getActiveTab().url`);
+    assert(/^https?:/.test(opened), `Enter opened ${opened}`);
+    return `${listed} rows, a row selected through Up and Down, Enter opened ${opened}; docs/${file}`;
+  });
+
+  await check("Background tab", "A link opens in a background tab without changing the active one", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const before = view.getActiveTab().id;
+        await view.openBackgroundTab('${gamma}');
+        await new Promise((r) => setTimeout(r, 900));
+        return JSON.stringify({ before, active: view.getActiveTab().id, urls: view.getTabs().map((tab) => tab.url) });
+      })()`, 30000),
+    );
+    assert(result.active === result.before, `the active tab changed to ${result.active}`);
+    assert(result.urls.includes(gamma), `the background tab did not open: ${JSON.stringify(result.urls)}`);
+    return `active tab kept, ${gamma} added behind it`;
+  });
+
+  await check("Tabs", "Close other tabs keeps the active tab and the pinned ones", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        // A known strip: three tabs, the second pinned, the third active.
+        while (view.getTabs().length > 1) {
+          await view.closeTab(view.getTabs()[view.getTabs().length - 1].id);
+        }
+        // An earlier check may have left the survivor pinned: start clean.
+        const survivor = view.getTabs()[0];
+        if (survivor.pinned) { view.activateTab(survivor.id); view.pinActiveTab(); }
+        await view.newTab('${alpha}', false);
+        const middle = await view.newTab('${beta}', false);
+        const last = await view.newTab('${gamma}', true);
+        view.activateTab(middle.id);
+        view.pinActiveTab();
+        view.activateTab(last.id);
+        const before = view.getTabs().length;
+        await view.closeOtherTabs();
+        const after = view.getTabs();
+        const out = {
+          before,
+          after: after.length,
+          pinned: after.filter((tab) => tab.pinned).length,
+          activeUrl: view.getActiveTab().url
+        };
+        const stillPinned = after.find((tab) => tab.pinned);
+        if (stillPinned) { view.activateTab(stillPinned.id); view.pinActiveTab(); }
+        return JSON.stringify(out);
+      })()`, 60000),
+    );
+    assert(result.before === 4, `${result.before} tabs before closing`);
+    assert(result.after === 2, `${result.after} tabs left`);
+    assert(result.pinned === 1, `${result.pinned} pinned tabs left`);
+    assert(result.activeUrl === gamma, `the active tab is ${result.activeUrl}`);
+    return `${result.before} tabs → ${result.after}: the active one and one pinned; unpinned`;
+  });
+
+  await check("Find in frames", "Find reads text inside a same-origin iframe", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('${framed}'); })()`, 20000);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the framed page to load" });
+    await sleep(800);
+    await app(`(() => {
+      ${VIEW}.openFind();
+      const input = document.querySelector('.webbat-find-input');
+      input.value = 'needle';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await sleep(1400);
+    const found = await app(`${VIEW}.contentEl.querySelector('.webbat-find-count').textContent`);
+    const digits = String(found).match(/[0-9]+/g) || [];
+    assert(digits.length > 0 && Number(digits[digits.length - 1]) > 0, `the match count is "${found}"`);
+    await app(`(() => { ${VIEW}.closeFind(); return true; })()`);
+    return `"needle" inside the frame matched: ${found}`;
+  });
+
+  await check("Error page", "A page that cannot be reached shows a card with the reason and a retry", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('http://127.0.0.1:1/nope'); })()`, 20000);
+    await waitUntil(`!!${VIEW}.getActiveTab().error`, { timeoutMs: 25000, label: "the failure state" });
+    await sleep(500);
+    const card = JSON.parse(
+      await app(`(() => {
+        const root = ${VIEW}.contentEl;
+        const box = root.querySelector('.webbat-error');
+        return JSON.stringify({
+          visible: !!box && !box.classList.contains('is-hidden'),
+          text: (root.querySelector('.webbat-error-text') || {}).textContent || '',
+          url: (root.querySelector('.webbat-error-url') || {}).textContent || '',
+          retry: !!root.querySelector('.webbat-error-card .mod-cta')
+        });
+      })()`),
+    );
+    assert(card.visible === true, "the error card is hidden");
+    assert(card.text.length > 10 && card.url.length > 3, `card text "${card.text}", url "${card.url}"`);
+    assert(card.retry === true, "the card has no retry button");
+    const file = await shot("error-page.png");
+    return `card with "${card.text.slice(0, 60)}", a retry and the address; docs/${file}`;
+  });
+
+  await check("Print", "Print and save-page are wired to Electron's own calls", async () => {
+    const wired = JSON.parse(
+      await app(`(() => {
+        const host = Array.from(${VIEW}.hosts.values())[0];
+        return JSON.stringify({
+          command: !!app.commands.commands['webbat:print'],
+          saveCommand: !!app.commands.commands['webbat:save-page'],
+          print: host ? typeof host.print : 'none',
+          savePage: host ? typeof host.savePage : 'none'
+        });
+      })()`),
+    );
+    assert(wired.command === true && wired.saveCommand === true, `commands: ${JSON.stringify(wired)}`);
+    assert(wired.print === "function" && wired.savePage === "function", `engine methods: ${JSON.stringify(wired)}`);
+    return "commands webbat:print and webbat:save-page, engine print() and savePage() present (the dialog itself is the system's)";
+  });
+
+  await check("Save page", "The page is written into the vault as one HTML file", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('${alpha}'); })()`, 20000);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the page to load" });
+    const path = await app(`(async () => (await ${VIEW}.savePageHtml()) || '')()`, 60000);
+    assert(typeof path === "string" && path.endsWith(".html"), `savePageHtml returned ${JSON.stringify(path)}`);
+    const info = JSON.parse(
+      await app(`(() => {
+        const file = app.vault.getAbstractFileByPath(${JSON.stringify(path)});
+        return JSON.stringify({ exists: !!file, size: file ? file.stat.size : 0 });
+      })()`),
+    );
+    assert(info.exists === true, `${path} is not in the vault`);
+    assert(info.size > 200, `the file is ${info.size} bytes`);
+    return `${path}, ${info.size} bytes`;
+  });
+
+  await check("Site style", "A site's font and colour reach its pages as a stylesheet", async () => {
+    const measured = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        plugin.setSiteStyle('${alpha}', { fontFamily: 'Georgia', textColor: '#c00000', background: '' });
+        await new Promise((r) => setTimeout(r, 900));
+        const remote = require('@electron/remote');
+        const wc = remote.webContents.getAllWebContents().find((item) => String(item.getURL()).startsWith('${alpha}'));
+        const style = wc ? await wc.executeJavaScript('(function () { var cs = getComputedStyle(document.body); return JSON.stringify({ font: cs.fontFamily, color: cs.color }); })()') : null;
+        plugin.setSiteStyle('${alpha}', { fontFamily: '', textColor: '', background: '' });
+        return JSON.stringify({ style, saved: Object.keys(plugin.settings.siteStyles) });
+      })()`, 40000),
+    );
+    assert(measured.style, "no page on the host to measure");
+    const parsed = JSON.parse(measured.style);
+    assert(/Georgia/i.test(parsed.font), `the body font is ${parsed.font}`);
+    assert(/192, 0, 0/.test(parsed.color) || /#c00000/i.test(parsed.color), `the body colour is ${parsed.color}`);
+    assert(measured.saved.length === 0, `the style was not cleared: ${JSON.stringify(measured.saved)}`);
+    return `body font ${parsed.font}, colour ${parsed.color}, then cleared`;
+  });
+
+  await check("Reader themes", "The reader uses the theme chosen in settings", async () => {
+    const measured = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        const before = plugin.settings.readerTheme;
+        plugin.settings.readerTheme = 'sepia';
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 1200));
+        view.toggleReader();
+        await new Promise((r) => setTimeout(r, 1200));
+        const remote = require('@electron/remote');
+        const wc = remote.webContents.getAllWebContents().find((item) => String(item.getURL()).startsWith('${base}/article'));
+        const style = wc ? await wc.executeJavaScript('(function () { var el = document.querySelector("[data-webbat-reader]"); if (!el) return null; var cs = getComputedStyle(el); return JSON.stringify({ bg: cs.backgroundColor, color: cs.color }); })()') : null;
+        view.toggleReader();
+        await new Promise((r) => setTimeout(r, 600));
+        plugin.settings.readerTheme = before;
+        return JSON.stringify({ style });
+      })()`, 60000),
+    );
+    assert(measured.style, "reader mode did not produce a frame");
+    const style = JSON.parse(measured.style);
+    assert(/244, 236, 216/.test(style.bg), `the reader background is ${style.bg}`);
+    assert(/59, 47, 30/.test(style.color), `the reader text is ${style.color}`);
+    return `sepia reader: background ${style.bg}, text ${style.color}`;
+  });
+
+  await check("Automatic reader", "A long article opens in reader mode by itself when the setting is on", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        plugin.settings.autoReader = true;
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 2500));
+        const on = view.getActiveTab().reader;
+        plugin.settings.autoReader = false;
+        if (on) view.toggleReader();
+        await new Promise((r) => setTimeout(r, 800));
+        return JSON.stringify({ on, off: view.getActiveTab().reader });
+      })()`, 60000),
+    );
+    assert(result.on === true, "reader mode did not turn itself on for the article");
+    assert(result.off === false, "reader mode did not turn off again");
+    return "article opened with reader mode on, then turned off";
+  });
+
+  await check("Listen", "Listen to page starts and the same command stops it", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const tab = view.tabs.find((item) => item.id === view.activeId);
+        view.toggleListen();
+        await new Promise((r) => setTimeout(r, 1500));
+        const on = !!tab && tab.listening;
+        view.toggleListen();
+        await new Promise((r) => setTimeout(r, 400));
+        return JSON.stringify({ on, off: !!tab && tab.listening });
+      })()`, 30000),
+    );
+    assert(result.on === true, "the pane did not report itself reading the page");
+    assert(result.off === false, "the pane kept reading after the second command");
+    return "reading on, then stopped; the voice is the operating system's";
+  });
+
+  await check("Media chip", "A tab that plays sound shows a play and pause chip", async () => {
+    await app(`(() => {
+      const view = ${VIEW};
+      const tab = view.getActiveTab();
+      view.handleEvent({ type: 'media', hostId: tab.id, playing: true, title: 'Fixture audio', count: 1 });
+      return true;
+    })()`);
+    await sleep(400);
+    const chip = JSON.parse(
+      await app(`(() => {
+        const root = ${VIEW}.contentEl;
+        const box = root.querySelector('.webbat-media-chip');
+        return JSON.stringify({
+          hidden: !box || box.classList.contains('is-hidden'),
+          title: (root.querySelector('.webbat-media-title') || {}).textContent || '',
+          button: !!root.querySelector('.webbat-media-button')
+        });
+      })()`),
+    );
+    assert(chip.hidden === false, "the media chip stayed hidden");
+    assert(chip.title.length > 0 && chip.button === true, `chip ${JSON.stringify(chip)}`);
+    const file = await shot("media-chip.png");
+    await app(`(() => {
+      const view = ${VIEW};
+      view.handleEvent({ type: 'media', hostId: view.getActiveTab().id, playing: false, title: '', count: 0 });
+      return true;
+    })()`);
+    return `chip visible for "${chip.title}" with a play/pause button; docs/${file}`;
+  });
+
+  await check("Whole page", "A long page is captured as one stitched PNG in the vault", async () => {
+    // A hidden pane has a zero-width page, and Electron captures it as empty.
+    await closeModals();
+    await app(`(async () => {
+      const view = ${VIEW};
+      await view.navigate('${base}/article');
+      const leaf = view.leaf;
+      if (leaf) { await app.workspace.revealLeaf(leaf); app.workspace.setActiveLeaf(leaf, { focus: true }); }
+      await new Promise((r) => setTimeout(r, 900));
+      return true;
+    })()`, 60000);
+    await sleep(600);
+    const probe = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const host = view.hosts.get(view.activeId);
+        const size = host ? await host.pageSize() : null;
+        const one = host ? await host.capture() : null;
+        return JSON.stringify({ size, one: one ? one.length : 0, visible: view.contentEl.offsetParent !== null });
+      })()`, 60000),
+    );
+    const path = await app(`(async () => (await ${VIEW}.captureFullPage()) || '')()`, 120000);
+    assert(
+      typeof path === "string" && path.endsWith(".png"),
+      `captureFullPage returned ${JSON.stringify(path)} (probe ${JSON.stringify(probe)})`,
+    );
+    const info = JSON.parse(
+      await app(`(() => {
+        const file = app.vault.getAbstractFileByPath(${JSON.stringify(path)});
+        return JSON.stringify({ exists: !!file, size: file ? file.stat.size : 0 });
+      })()`),
+    );
+    assert(info.exists === true, `${path} is not in the vault`);
+    assert(info.size > 2000, `the PNG is ${info.size} bytes`);
+    return `${path}, ${info.size} bytes from several screenfuls`;
+  });
+
+  await check("End process", "Ending a tab's process leaves the tab with a reload offer", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const tab = await view.newTab('${beta}', false);
+        await new Promise((r) => setTimeout(r, 1200));
+        view.endProcess(tab.id);
+        await new Promise((r) => setTimeout(r, 500));
+        const ended = view.getTabs().find((item) => item.id === tab.id);
+        view.activateTab(tab.id);
+        view.retryPage();
+        await new Promise((r) => setTimeout(r, 2500));
+        const again = view.getTabs().find((item) => item.id === tab.id);
+        return JSON.stringify({
+          ended: ended ? ended.error : null,
+          url: again ? again.url : null,
+          error: again ? again.error : null,
+          loading: again ? again.loading : null
+        });
+      })()`, 60000),
+    );
+    assert(/(process was ended|crashed)/.test(result.ended || ""), `the tab said ${JSON.stringify(result.ended)}`);
+    assert(result.url === beta, `the tab is at ${result.url}`);
+    assert(!result.error, `the tab still shows ${JSON.stringify(result.error)}`);
+    return `process ended, the tab kept ${beta}, the retry loaded it again`;
+  });
+
+  await check("Start page image", "A vault image is drawn behind the start page", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+        const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+        await app.vault.createBinary('background.png', bytes.buffer).catch(() => undefined);
+        plugin.settings.startBackground = 'background.png';
+        await plugin.saveSettings();
+        await ${VIEW}.goHome();
+        ${VIEW}.renderStart();
+        await new Promise((r) => setTimeout(r, 600));
+        const el = ${VIEW}.contentEl.querySelector('.webbat-start');
+        const out = { has: el.classList.contains('has-background'), image: el.style.backgroundImage };
+        plugin.settings.startBackground = '';
+        await plugin.saveSettings();
+        return JSON.stringify(out);
+      })()`, 40000),
+    );
+    assert(result.has === true, "the start page has no background class");
+    assert(/url\(/.test(result.image), `the background is ${result.image}`);
+    return `start page drew background.png behind its sections`;
+  });
+
+  await check("Bookmarks import", "A browser's bookmarks file is merged into the vault's list", async () => {
+    const html =
+      '<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><H3>Imported</H3><DL><DT><A HREF="https://example.test/one">One</A><DT><A HREF="https://example.test/two">Two</A></DL></DL>';
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const before = ${PLUGIN}.settings.bookmarks.length;
+        view.showImportBookmarks();
+        await new Promise((r) => setTimeout(r, 700));
+        const area = document.querySelector('.webbat-import-text');
+        area.value = ${JSON.stringify(html)};
+        const button = Array.from(document.querySelectorAll('.webbat-import-modal button')).find((el) => /Import/.test(el.textContent || ''));
+        if (button) button.click();
+        await new Promise((r) => setTimeout(r, 900));
+        const list = ${PLUGIN}.settings.bookmarks;
+        return JSON.stringify({
+          before,
+          after: list.length,
+          urls: list.filter((entry) => entry.url.indexOf('https://example.test/') === 0).map((entry) => entry.url),
+          folder: list.filter((entry) => entry.url.indexOf('https://example.test/') === 0).map((entry) => entry.folder)
+        });
+      })()`, 40000),
+    );
+    assert(result.urls.length === 2, `imported urls: ${JSON.stringify(result.urls)}`);
+    assert(result.after > result.before, `the list went from ${result.before} to ${result.after}`);
+    assert(result.folder.every((name) => name === "Imported"), `folders: ${JSON.stringify(result.folder)}`);
+    return `2 bookmarks added into the "Imported" folder, list ${result.before} → ${result.after}`;
+  });
+
+  await check("Bookmark edit", "A bookmark's title and folder can be edited in the manager", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        plugin.settings.bookmarks = plugin.settings.bookmarks.filter((entry) => entry.url !== 'https://example.test/edit-me');
+        plugin.settings.bookmarks = plugin.settings.bookmarks.concat({
+          url: 'https://example.test/edit-me',
+          title: 'Edit me',
+          addedAt: Date.now(),
+          folder: 'Bookmarks'
+        });
+        view.showBookmarksManager();
+        await new Promise((r) => setTimeout(r, 700));
+        const rows = Array.from(document.querySelectorAll('.webbat-bm-row'));
+        const row = rows.find((el) => /Edit me/.test(el.textContent || ''));
+        const edit = row ? row.querySelector('.webbat-bm-edit') : null;
+        if (edit) edit.click();
+        await new Promise((r) => setTimeout(r, 400));
+        const title = document.querySelector('.webbat-bm-edittitle');
+        const folder = document.querySelector('.webbat-bm-editfolder');
+        if (title) title.value = 'Edited title';
+        if (folder) folder.value = 'Reading';
+        const save = document.querySelector('.webbat-bm-editform .mod-cta');
+        if (save) save.click();
+        await new Promise((r) => setTimeout(r, 700));
+        const entry = plugin.settings.bookmarks.find((item) => item.url === 'https://example.test/edit-me');
+        return JSON.stringify({ found: !!row, entry });
+      })()`, 40000),
+    );
+    assert(result.found === true, "the bookmark row was not in the manager");
+    assert(result.entry && result.entry.title === "Edited title", `title is ${JSON.stringify(result.entry && result.entry.title)}`);
+    assert(result.entry && result.entry.folder === "Reading", `folder is ${JSON.stringify(result.entry && result.entry.folder)}`);
+    await closeModals();
+    return `title and folder changed in place to "Edited title" in "Reading"`;
+  });
+
+  await check("Download prompt", "A download asks for a vault folder and is written there", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        plugin.settings.askDownloadFolder = true;
+        plugin.pushDownloadSettings();
+        await view.navigate('${base}/download');
+        await new Promise((r) => setTimeout(r, 1800));
+        const modal = document.querySelector('.webbat-download-ask');
+        const field = document.querySelector('.webbat-download-folder');
+        const seen = {
+          modal: !!modal,
+          shown: (document.querySelector('.webbat-download-path') || {}).textContent || ''
+        };
+        if (field) {
+          field.value = 'WebBat downloads';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const button = Array.from(document.querySelectorAll('.webbat-download-ask button')).find((el) => /Save here/.test(el.textContent || ''));
+        if (button) button.click();
+        await new Promise((r) => setTimeout(r, 6000));
+        const record = plugin.settings.downloads[0] || null;
+        const relative = record && record.savePath ? String(record.savePath).split('/WebBat downloads/').pop() : '';
+        const onDisk = relative ? await app.vault.adapter.exists('WebBat downloads/' + relative) : false;
+        const out = {
+          seen,
+          save: record ? record.savePath : '',
+          name: record ? record.filename : '',
+          state: record ? record.state : '',
+          onDisk
+        };
+        plugin.settings.askDownloadFolder = false;
+        plugin.pushDownloadSettings();
+        return JSON.stringify(out);
+      })()`, 60000),
+    );
+    assert(result.seen.modal === true, `the download question did not appear (${result.seen.shown})`);
+    assert(/WebBat downloads/.test(result.save), `saved to ${result.save}`);
+    assert(result.onDisk === true, `WebBat downloads/${result.name} is not on disk (state ${result.state})`);
+    return `asked for a folder, wrote ${result.name} (${result.state}) under WebBat downloads/`;
+  });
+
   // ---------------------------------------------------------- console health
   console.log("\nConsole");
   await check("Console", "The plugin logged no errors in the desktop run", async () => {
@@ -1615,7 +2124,7 @@ async function main() {
 
   await check("Screenshots", "A final desktop screenshot of the pane was captured", async () => {
     await sleep(1200);
-    const file = await shot("pane-0.4.0.png");
+    const file = await shot("pane-0.5.0.png");
     return `docs/${file}`;
   });
 }

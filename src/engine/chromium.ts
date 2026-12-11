@@ -7,6 +7,7 @@
 import type {
   EngineCapabilities,
   EngineEvent,
+  PageSize,
   PageSnapshot,
   Rect,
   SiteRules,
@@ -78,7 +79,10 @@ type BridgeEvent = EngineEvent extends infer Event
 type BridgeReply =
   | { type: "capture"; hostId: number; token: number; png: string | null }
   | { type: "source"; hostId: number; token: number; html: string | null }
-  | { type: "pdf"; hostId: number; token: number; data: string | null };
+  | { type: "pdf"; hostId: number; token: number; data: string | null }
+  | { type: "saved"; hostId: number; token: number; ok: boolean }
+  | { type: "size"; hostId: number; token: number; width: number; height: number; viewport: number }
+  | { type: "article"; hostId: number; token: number; article: boolean; length: number };
 
 type BridgeInbound = BridgeEvent | BridgeReply;
 
@@ -110,6 +114,21 @@ interface PendingSnapshot {
 
 interface PendingText {
   resolve: (value: string | null) => void;
+  timer: number;
+}
+
+interface PendingFlag {
+  resolve: (value: boolean) => void;
+  timer: number;
+}
+
+interface PendingSize {
+  resolve: (value: PageSize | null) => void;
+  timer: number;
+}
+
+interface PendingArticle {
+  resolve: (value: { article: boolean; length: number } | null) => void;
   timer: number;
 }
 
@@ -174,6 +193,36 @@ class ChromiumHost implements PageHost {
   }
   printToPDF(): Promise<string | null> {
     return this.engine.requestPdf(this.hostId);
+  }
+  print(): boolean {
+    return this.engine.call("print", this.hostId) === true;
+  }
+  savePage(path: string): Promise<boolean> {
+    return this.engine.requestSaved(this.hostId, path);
+  }
+  setStyle(css: string): void {
+    this.engine.call("setStyle", this.hostId, css);
+  }
+  media(action: "play" | "pause" | "state"): void {
+    this.engine.call("media", this.hostId, action);
+  }
+  speak(text: string): void {
+    this.engine.call("speak", this.hostId, text);
+  }
+  stopSpeak(): void {
+    this.engine.call("stopSpeak", this.hostId);
+  }
+  pageSize(): Promise<PageSize | null> {
+    return this.engine.requestSize(this.hostId);
+  }
+  article(): Promise<{ article: boolean; length: number } | null> {
+    return this.engine.requestArticle(this.hostId);
+  }
+  scrollTo(y: number): void {
+    this.engine.call("scrollTo", this.hostId, y);
+  }
+  crash(): void {
+    this.engine.call("crash", this.hostId);
   }
   setMuted(on: boolean): boolean {
     return this.engine.call("setMuted", this.hostId, on) === true;
@@ -246,6 +295,9 @@ export class ChromiumEngine implements BrowserEngine {
   private readonly pendingCapture = new Map<number, PendingText>();
   private readonly pendingSource = new Map<number, PendingText>();
   private readonly pendingPdf = new Map<number, PendingText>();
+  private readonly pendingSaved = new Map<number, PendingFlag>();
+  private readonly pendingSize = new Map<number, PendingSize>();
+  private readonly pendingArticle = new Map<number, PendingArticle>();
   private timer: number | null = null;
   private token = 0;
   private disposed = false;
@@ -380,6 +432,42 @@ export class ChromiumEngine implements BrowserEngine {
     return this.requestText("pdf", this.pendingPdf, hostId, 30000);
   }
 
+  requestSaved(hostId: number, path: string): Promise<boolean> {
+    const token = ++this.token;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.pendingSaved.delete(token);
+        resolve(false);
+      }, 20000);
+      this.pendingSaved.set(token, { resolve, timer });
+      this.call("savePage", hostId, token, path);
+    });
+  }
+
+  requestSize(hostId: number): Promise<PageSize | null> {
+    const token = ++this.token;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.pendingSize.delete(token);
+        resolve(null);
+      }, 15000);
+      this.pendingSize.set(token, { resolve, timer });
+      this.call("pageSize", hostId, token);
+    });
+  }
+
+  requestArticle(hostId: number): Promise<{ article: boolean; length: number } | null> {
+    const token = ++this.token;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.pendingArticle.delete(token);
+        resolve(null);
+      }, 8000);
+      this.pendingArticle.set(token, { resolve, timer });
+      this.call("article", hostId, token);
+    });
+  }
+
   /** Per-tab process metrics, as the bridge reads them from Electron. */
   metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }> {
     const rows = this.call("metrics");
@@ -438,6 +526,41 @@ export class ChromiumEngine implements BrowserEngine {
         map.delete(raw.token);
         waiting.resolve(raw.type === "capture" ? raw.png : raw.type === "source" ? raw.html : raw.data);
       }
+      return;
+    }
+    if (raw.type === "saved") {
+      const waiting = this.pendingSaved.get(raw.token);
+      if (waiting) {
+        window.clearTimeout(waiting.timer);
+        this.pendingSaved.delete(raw.token);
+        waiting.resolve(raw.ok === true);
+      }
+      return;
+    }
+    if (raw.type === "size") {
+      const waiting = this.pendingSize.get(raw.token);
+      if (waiting) {
+        window.clearTimeout(waiting.timer);
+        this.pendingSize.delete(raw.token);
+        waiting.resolve(
+          raw.width > 0 && raw.height > 0
+            ? { width: raw.width, height: raw.height, viewport: raw.viewport }
+            : null,
+        );
+      }
+      return;
+    }
+    if (raw.type === "article") {
+      const waiting = this.pendingArticle.get(raw.token);
+      if (waiting) {
+        window.clearTimeout(waiting.timer);
+        this.pendingArticle.delete(raw.token);
+        waiting.resolve({ article: raw.article === true, length: raw.length });
+      }
+      return;
+    }
+    if (raw.type === "download-ask") {
+      this.notify({ type: "download-ask", id: raw.id, filename: raw.filename });
       return;
     }
     if (raw.type === "download") {
@@ -526,6 +649,18 @@ export class ChromiumEngine implements BrowserEngine {
     this.call("setRememberLogins", on === true);
   }
 
+  setDownloadDir(dir: string): void {
+    this.call("setDownloadDir", dir ?? "");
+  }
+
+  setAskDownloads(on: boolean): void {
+    this.call("setAskDownloads", on === true);
+  }
+
+  answerDownload(id: number, path: string): boolean {
+    return this.call("answerDownload", id, path) === true;
+  }
+
   /**
    * Remembered permission answers, so Chromium's own permission checks agree
    * with what the user said. Not part of the shared engine contract: the frame
@@ -561,10 +696,25 @@ export class ChromiumEngine implements BrowserEngine {
       window.clearTimeout(waiting.timer);
       waiting.resolve(null);
     }
+    for (const waiting of this.pendingSaved.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(false);
+    }
+    for (const waiting of this.pendingSize.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(null);
+    }
+    for (const waiting of this.pendingArticle.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(null);
+    }
     this.pending.clear();
     this.pendingCapture.clear();
     this.pendingSource.clear();
     this.pendingPdf.clear();
+    this.pendingSaved.clear();
+    this.pendingSize.clear();
+    this.pendingArticle.clear();
     for (const host of this.hosts.values()) host.destroy();
     this.hosts.clear();
     this.byNumeric.clear();

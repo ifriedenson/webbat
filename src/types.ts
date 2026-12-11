@@ -11,6 +11,15 @@ export interface Rect {
   height: number;
 }
 
+export interface PageSize {
+  /** Full document width in CSS pixels. */
+  width: number;
+  /** Full document height in CSS pixels. */
+  height: number;
+  /** Height of the visible viewport, so a full-page capture can be stitched. */
+  viewport: number;
+}
+
 export interface PageSnapshot {
   url: string;
   title: string;
@@ -146,7 +155,9 @@ export type EngineEvent =
       snapshot: PageSnapshot | null;
       error: string | null;
     }
+  | { type: "media"; hostId: string; playing: boolean; title: string; count: number }
   | { type: "download"; phase: DownloadPhase; download: DownloadRecord }
+  | { type: "download-ask"; id: number; filename: string }
   | { type: "download-dir"; path: string }
   | { type: "permission"; permission: string; origin: string; granted: boolean };
 

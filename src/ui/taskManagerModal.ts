@@ -1,6 +1,7 @@
 import { App, Modal, setIcon } from "obsidian";
 import { prettyUrl } from "../core/url";
 import { PLUGIN_NAME } from "../constants";
+import { AskModal } from "./askModal";
 
 export interface TaskRow {
   id: string;
@@ -24,11 +25,18 @@ export interface TaskRow {
 export class TaskManagerModal extends Modal {
   private readonly rows: TaskRow[];
   private readonly onSleep: (id: string) => void;
+  private readonly onEndProcess: (id: string) => void;
 
-  constructor(app: App, rows: TaskRow[], onSleep: (id: string) => void) {
+  constructor(
+    app: App,
+    rows: TaskRow[],
+    onSleep: (id: string) => void,
+    onEndProcess: (id: string) => void = () => undefined,
+  ) {
     super(app);
     this.rows = rows;
     this.onSleep = onSleep;
+    this.onEndProcess = onEndProcess;
   }
 
   override onOpen(): void {
@@ -75,6 +83,29 @@ export class TaskManagerModal extends Modal {
           this.close();
         });
       }
+      if (!row.sleeping) {
+        const end = action.createEl("button", {
+          cls: "webbat-tasks-end webbat-icon-button",
+          attr: { type: "button", "aria-label": "End this process", title: "End this tab's process" },
+        });
+        setIcon(end, "power");
+        end.addEventListener("click", () => this.confirmEnd(row));
+      }
     }
+  }
+
+  /** Ending a renderer loses the page's state, so it asks first. */
+  private confirmEnd(row: TaskRow): void {
+    new AskModal(this.app, {
+      title: `${PLUGIN_NAME}: end this tab's process?`,
+      body: `The page for ${row.title || prettyUrl(row.url)} stops, and anything unsaved in it is lost. The tab stays and offers a reload. Obsidian's own window is not touched.`,
+      detail: row.pid ? `process ${row.pid}` : row.url,
+      confirmText: "End process",
+      cancelText: "Keep it",
+      onConfirm: () => {
+        this.onEndProcess(row.id);
+        this.close();
+      },
+    }).open();
   }
 }

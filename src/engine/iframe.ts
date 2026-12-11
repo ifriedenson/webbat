@@ -9,6 +9,7 @@
 import type {
   EngineCapabilities,
   EngineEvent,
+  PageSize,
   PageSnapshot,
   Rect,
   SiteRules,
@@ -122,6 +123,27 @@ class FrameHost implements PageHost {
     // A frame is part of Obsidian's own surface, so there is no page to print.
     return Promise.resolve(null);
   }
+  print(): boolean {
+    // Printing would print Obsidian's window, not the page.
+    return false;
+  }
+  savePage(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+  setStyle(): void {
+    // Injecting a stylesheet into a cross-origin frame is refused by the frame.
+  }
+  media(): void {}
+  speak(): void {}
+  stopSpeak(): void {}
+  pageSize(): Promise<PageSize | null> {
+    return Promise.resolve(null);
+  }
+  article(): Promise<{ article: boolean; length: number } | null> {
+    return Promise.resolve(null);
+  }
+  scrollTo(): void {}
+  crash(): void {}
   setMuted(_on: boolean): boolean {
     // The frame shares Obsidian's renderer; muting it would mute the app.
     return false;
@@ -214,6 +236,11 @@ export class FrameEngine implements BrowserEngine {
   openPath(): void {}
   openExternal(url: string): void {
     window.open(url, "_blank");
+  }
+  setDownloadDir(): void {}
+  setAskDownloads(): void {}
+  answerDownload(): boolean {
+    return false;
   }
   pauseDownload(): boolean {
     return false;

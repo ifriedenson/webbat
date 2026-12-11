@@ -1,5 +1,6 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import { EMPTY_RULES, describeRules, type RuleFlag } from "../core/siteSettings";
+import { EMPTY_STYLE, hasSiteStyle, sanitizeSiteStyle, type SiteStyle } from "../core/siteStyle";
 import { PLUGIN_NAME } from "../constants";
 import type { SiteRules } from "../types";
 
@@ -8,6 +9,9 @@ export interface SiteSettingsOptions {
   rules: SiteRules;
   onSave: (rules: SiteRules) => void;
   onForget: () => void;
+  /** Custom font and colours for this host. */
+  style: SiteStyle;
+  onStyle: (style: SiteStyle) => void;
 }
 
 const FLAGS: Array<{ key: RuleFlag; name: string; desc: string }> = [
@@ -42,11 +46,13 @@ const FLAGS: Array<{ key: RuleFlag; name: string; desc: string }> = [
 export class SiteSettingsModal extends Modal {
   private readonly options: SiteSettingsOptions;
   private rules: SiteRules;
+  private style: SiteStyle;
 
   constructor(app: App, options: SiteSettingsOptions) {
     super(app);
     this.options = options;
     this.rules = { ...EMPTY_RULES, ...options.rules };
+    this.style = { ...EMPTY_STYLE, ...options.style };
   }
 
   override onOpen(): void {
@@ -90,6 +96,51 @@ export class SiteSettingsModal extends Modal {
           button.setButtonText("Reset").onClick(() => {
             this.rules = { ...this.rules, zoom: 0 };
             this.options.onSave(this.rules);
+            this.close();
+          }),
+        );
+    }
+
+    contentEl.createEl("h4", { text: "This site's font and colours" });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Applied to this host as a stylesheet, on every page load. Empty fields change nothing.",
+    });
+    const styleGrid = contentEl.createDiv({ cls: "webbat-site-style" });
+    const addField = (label: string, key: keyof SiteStyle, placeholder: string): void => {
+      const field = styleGrid.createDiv({ cls: "webbat-site-style-row" });
+      const input = field.createEl("input", {
+        type: "text",
+        cls: `webbat-site-style-${key}`,
+        attr: { placeholder, "aria-label": label, maxlength: "80" },
+      });
+      input.value = this.style[key];
+      const commit = (): void => {
+        this.style = sanitizeSiteStyle({ ...this.style, [key]: input.value });
+        input.value = this.style[key];
+        this.options.onStyle(this.style);
+      };
+      input.addEventListener("change", commit);
+      input.addEventListener("blur", commit);
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        }
+      });
+      field.createSpan({ cls: "webbat-site-style-label", text: label });
+    };
+    addField("Font family", "fontFamily", "Georgia, serif");
+    addField("Text colour", "textColor", "#1b1b1b");
+    addField("Background", "background", "#fbfbf8");
+    if (hasSiteStyle(this.style)) {
+      new Setting(contentEl)
+        .setName("Clear this site's font and colours")
+        .setDesc("Removes the stylesheet from this host only.")
+        .addButton((button) =>
+          button.setButtonText("Clear").onClick(() => {
+            this.style = { ...EMPTY_STYLE };
+            this.options.onStyle(this.style);
             this.close();
           }),
         );

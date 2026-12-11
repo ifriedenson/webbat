@@ -1,7 +1,7 @@
 # WebBat and Safari: what matches, what does not
 
 This page compares the things a person can do in Safari on macOS and in Safari on iOS with the
-things a person can do in WebBat 0.3.1. It is a feature comparison, not an engine comparison.
+things a person can do in WebBat 0.5.0. It is a feature comparison, not an engine comparison.
 
 Chrome is WebBat's reference, because Electron is Chromium. Safari is the other browser a reader is
 likely to come from, so this page also says where Safari adds something Chrome does not have, and
@@ -43,8 +43,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Tab overview: a grid of the open tabs | Yes | Added in 0.3.1 |
 | Tab groups: save the open tabs under a name and reopen them | Yes, a saved list of URLs | Added in 0.3.1 |
 | Tab search | Yes, a filter over the tab overview | Added in 0.4.0 |
-| Close all other tabs | No | Later: a menu item and a loop, once the tab menu has a second level |
-| Tear a tab out into its own window | No | Later: Electron windowing from a plugin renderer is fragile |
+| Close all other tabs | Yes, from the tab menu | Added in 0.5.0 |
+| Tear a tab out into its own window | No | Cannot: a plugin cannot create a browser window; Obsidian owns the windows |
 | Tab audio indicator and mute | Yes, a speaker button on the tab | Added in 0.4.0 |
 | Sleep a background tab | Yes, the page is unloaded and reloads when picked | Added in 0.4.0: Chromium's freezing API is not exposed to a plugin, so this is the honest version |
 | Compact tab bar | No | Cannot: the pane draws its own strip, and Obsidian owns the window chrome |
@@ -61,32 +61,35 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Frequently visited | Yes, from local history by visit count | Added in 0.3.1 |
 | The reading list on the start page | Yes, the unread entries | Added in 0.3.1 |
 | Recent pages | Yes | Added in 0.3.0 |
-| A background image | No | Later: cosmetic, and the pane draws its own start page |
+| A background image | Yes, from a vault image | Added in 0.5.0 |
 | Siri suggestions | No | Cannot: the pane has no access to the operating system's suggestions |
 | iCloud tabs on the start page | No | Cannot: no sync |
 | **Address and search** | | |
 | Address bar that also searches | Yes | Added in 0.3.0 |
+| Open a link in a new tab or a background tab | Yes, from the page menu | Added in 0.5.0 |
+| A loading and error page in the pane | Yes, with a retry | Added in 0.5.0 |
 | Suggestions from local history and bookmarks | Yes | Added in 0.3.0 |
+| Suggestions with keyboard selection (Up, Down, Enter) | Yes | Added in 0.5.0 |
 | Search-engine suggestions while typing | Yes, opt-in | Added in 0.3.0: off by default, DuckDuckGo only |
-| Choose the search engine | Yes, a URL template in settings | Added in 0.3.0 |
-| Quick website search | No | Later: needs a per-site search model |
+| Choose the search engine | Yes, a picker: Google, DuckDuckGo, Bing or a custom template | Added in 0.5.0 |
+| Quick website search | No | Cannot: it needs a per-site search template the plugin cannot know; the address bar searches the web instead |
 | **Find on page** | | |
 | Find with a match count | Yes | Added in 0.3.0 |
 | Next and previous match, wrapping | Yes | Added in 0.3.0 |
-| Highlight matches inside iframes | No | Later: the page script reads the top document only |
+| Highlight matches inside iframes | Yes, same-origin frames | Added in 0.5.0: a cross-origin frame cannot be read from the page |
 | **Reader** | | |
-| Reader mode | Partial: an article extraction over the page's own DOM | Added in 0.3.0. It is not Safari Reader, so a badly marked-up page can lose a caption |
+| Reader mode | Yes: an article extraction over the page's own DOM, with themes, text size and an automatic mode | Added in 0.3.0; themes and the automatic mode in 0.5.0. It is not Safari Reader, so a badly marked-up page can lose a caption |
 | Reader text size | Yes | Added in 0.3.1 |
 | Reader column width | Yes | Added in 0.3.1 |
-| Reader themes (sepia, grey, dark) | No | Later: the night-mode filter covers dark, and a theme set needs its own stylesheet |
-| Reader for every article automatically | No | Later: needs a reliable "is this an article" test |
-| Listen to page | No | Later: Chromium can speak a page, but the pane has no audio controls to stop it |
+| Reader themes (sepia, grey, dark) | Yes: light, sepia, grey and dark | Added in 0.5.0 |
+| Reader for every article automatically | Yes, a setting | Added in 0.5.0: it uses the page's own article element and a length test |
+| Listen to page | Yes, with a stop button | Added in 0.5.0 |
 | Share a reader article | No | Cannot: there is no system share sheet to hand it to |
 | **Page zoom** | | |
 | Zoom in, zoom out, reset | Yes, 40 %–300 % | Added in 0.3.0 |
 | Per-site zoom that outlives the tab | Yes | Added in 0.3.1 |
-| Text-only zoom | No | Later: Chromium's zoom scales the whole page |
-| Pinch to zoom on a trackpad | No | Later: the page view does not receive Obsidian's gesture events |
+| Text-only zoom | No | Cannot: Chromium's zoom scales the whole page; there is no text-only zoom to call |
+| Pinch to zoom on a trackpad | No | Cannot: the native page view does not deliver Obsidian's gesture events |
 | **Per-site settings** | | |
 | Block images for a site | Yes | Added in 0.3.0 |
 | Block scripts for a site | Yes | Added in 0.3.0 |
@@ -94,10 +97,10 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Block autoplay for a site | Yes | Added in 0.3.0 |
 | Force dark for a site | Yes | Added in 0.3.0 |
 | Zoom for a site | Yes | Added in 0.3.1 |
-| Camera and microphone permission | Yes, asked | Added in 0.3.0 |
-| Location permission | Yes, asked | Added in 0.3.0 |
-| Notification permission | Yes, asked | Added in 0.3.0 |
-| Clipboard permission | Yes, asked | Added in 0.3.0 |
+| Camera and microphone permission | Yes, asked and remembered per site | Added in 0.3.0 |
+| Location permission | Yes, asked and remembered per site | Added in 0.3.0 |
+| Notification permission | Yes, asked and remembered per site | Added in 0.3.0 |
+| Clipboard permission | Yes, asked and remembered per site | Added in 0.3.0 |
 | Remember the answer per site, and clear it | Yes | Added in 0.3.0 |
 | Content blockers | No | Cannot: a content blocker is a Safari extension, and Chromium's extension APIs are not exposed to a plugin renderer |
 | **Downloads** | | |
@@ -106,8 +109,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Open a finished file, or show it in its folder | Yes | Added in 0.3.0 |
 | Clear finished downloads from the list | Yes | Added in 0.3.1 |
 | A separate downloads window | No | Cannot: the pane cannot open a window of its own |
-| Download speed limits | No | Later |
-| Save a complete page | No | Later: a page archive needs a format and a writer |
+| Download speed limits | No | Cannot: Electron's download API has no rate limit |
+| Save a complete page | Yes, as one HTML file in the vault | Added in 0.5.0 |
 | **History** | | |
 | Record visits | Yes | Added in 0.3.0 |
 | Search history | Yes | Added in 0.3.0 |
@@ -118,8 +121,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Folders | Yes | Added in 0.3.0 |
 | A bookmarks bar | Yes | Added in 0.3.0 |
 | Favourites on the start page | Yes | Added in 0.3.1 |
-| Edit a bookmark's title | No | Later: add and remove are in, editing needs a small dialog |
-| Import Safari's bookmarks file | No | Later: needs an HTML bookmarks parser and a merge rule |
+| Edit a bookmark's title | Yes, in the bookmark manager | Added in 0.5.0 |
+| Import Safari's bookmarks file | Yes, the HTML export Safari writes | Added in 0.5.0 |
 | iCloud bookmarks | No | Cannot: no sync |
 | **Private browsing** | | |
 | A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition, is never written to history, and its cookies are gone when it closes |
@@ -138,9 +141,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Save the page as a PDF | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | The viewer's own zoom, page and rotate controls | Yes, Chromium's | Added in 0.3.0 |
-| Annotate a PDF | No | Later |
-| Fill a PDF form | No | Later |
-| Open a PDF in Preview or Books | No | Later: the pane can hand a URL to the default browser, not to a chosen app |
+| Annotate a PDF | No | Cannot: Chromium's viewer has no annotation API |
+| Fill a PDF form | No | Cannot: same reason |
+| Open a PDF in Preview or Books | No | Cannot: the pane can hand a URL to the default browser, not to a chosen app |
 | **Share and copy** | | |
 | The macOS share sheet | No | Cannot: a plugin renderer cannot present the system share sheet |
 | Copy the page text as Markdown | Yes | Added in 0.3.0 |
@@ -157,10 +160,10 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | A global dark switch | Yes, same limits | Added in 0.3.0 |
 | **Popups** | | |
 | `window.open` and `target="_blank"` | Yes, they open a new tab | Added in 0.3.0 |
-| A popup blocker that asks first | No | Later: popups open in a tab, which is the safe default in a pane |
+| A popup blocker that asks first | Yes, a setting | Added in 0.5.0: off by default, because opening a tab is the safe default |
 | **Media** | | |
-| Picture in Picture | No | Later: Chromium's PiP needs a window the plugin cannot create |
-| Media controls in the pane | No | Later: no media session UI yet |
+| Picture in Picture | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
+| Media controls in the pane | Yes, a play/pause chip while a tab plays sound | Added in 0.5.0 |
 | Autoplay blocking | Yes, per site | Added in 0.3.0 |
 | **Processes** | | |
 | A process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Safari's Activity Monitor |
@@ -193,7 +196,7 @@ so where it cannot.
 | Reader typography | Chrome has no reader mode at all | Partial: text size and column width, added in 0.3.1 |
 | Hide IP address and Private Relay | No equivalent | Cannot: network policy in the host app |
 | Web apps and Add to Dock | Chrome has installed web apps | Cannot: a plugin cannot install an app |
-| Picture in Picture | Chrome has it | Later: needs a window |
+| Picture in Picture | Chrome has it | Cannot: needs a window |
 | Apple Pay | Chrome has its own payment sheet | Cannot: no payment sheet here |
 
 ## Where Safari and Chrome clash

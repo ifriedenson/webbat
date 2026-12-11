@@ -56,6 +56,13 @@ const ROUTES = {
        </article>
        <footer>Footer that reader mode should drop.</footer>`,
     ),
+  "/framed": () =>
+    PAGE(
+      "Framed — WebBat fixture",
+      `<h1>Framed page</h1>
+       <p>The word lives in the frame below.</p>
+       <iframe id="frame" src="/a" width="600" height="300"></iframe>`,
+    ),
   "/popup": () =>
     PAGE(
       "Popup — WebBat fixture",

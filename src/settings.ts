@@ -12,6 +12,9 @@ import {
   PLUGIN_NAME,
 } from "./constants";
 import { describeRules, hostsWithRules } from "./core/siteSettings";
+import { SEARCH_ENGINES } from "./core/searchEngines";
+import { READER_THEMES, readerTheme, type ReaderThemeName } from "./core/readerTheme";
+import { hasSiteStyle, type SiteStyle } from "./core/siteStyle";
 import { originLabel } from "./core/logins";
 import { unreadCount, type ReadingListEntry } from "./core/readingList";
 import type { TabGroup } from "./core/tabGroups";
@@ -19,6 +22,8 @@ import type WebBatPlugin from "./main";
 
 export interface WebBatSettings {
   searchTemplate: string;
+  /** Google, DuckDuckGo, Bing or custom. The custom entry uses searchTemplate. */
+  searchEngine: string;
   /** Ask the search engine for suggestions while typing. Off by default. */
   searchSuggestions: boolean;
   clipFolder: string;
@@ -57,10 +62,30 @@ export interface WebBatSettings {
   readerWidth: number;
   /** Minutes a background tab may sit idle before it sleeps. 0 keeps it loaded. */
   sleepMinutes: number;
+  /** Reader mode theme: light, sepia, grey or dark. */
+  readerTheme: ReaderThemeName;
+  /** Turn reader mode on by itself when a page looks like an article. */
+  autoReader: boolean;
+  /** Ask before a popup opens a tab. Off by default: a tab is the safe default. */
+  askPopups: boolean;
+  /** Vault folder a download asks to be saved in. Empty means the vault root. */
+  downloadFolder: string;
+  /** Ask where a download goes before it starts. */
+  askDownloadFolder: boolean;
+  /** Vault image drawn behind the start page. Empty means none. */
+  startBackground: string;
+  /** Turn night mode on when Obsidian's own theme is dark. */
+  followObsidianTheme: boolean;
+  /** Custom font and colours per host, keyed by host name. */
+  siteStyles: Record<string, SiteStyle>;
 }
+
+/** Where a download question starts. Vault-relative, created on first use. */
+export const DEFAULT_DOWNLOAD_FOLDER = "WebBat downloads";
 
 export const DEFAULT_SETTINGS: WebBatSettings = {
   searchTemplate: DEFAULT_SEARCH_TEMPLATE,
+  searchEngine: "duckduckgo",
   searchSuggestions: false,
   clipFolder: DEFAULT_CLIP_FOLDER,
   captureFolder: DEFAULT_CAPTURE_FOLDER,
@@ -86,6 +111,14 @@ export const DEFAULT_SETTINGS: WebBatSettings = {
   readerFontSize: 19,
   readerWidth: 672,
   sleepMinutes: 0,
+  readerTheme: "light",
+  autoReader: false,
+  askPopups: false,
+  downloadFolder: DEFAULT_DOWNLOAD_FOLDER,
+  askDownloadFolder: false,
+  startBackground: "",
+  followObsidianTheme: false,
+  siteStyles: {},
 };
 
 export class WebBatSettingTab extends PluginSettingTab {
@@ -111,8 +144,21 @@ export class WebBatSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Search`).setHeading();
     new Setting(containerEl)
-      .setName("Search engine URL")
-      .setDesc("Used when the address bar input is not a URL. Keep {query} where the search terms go.")
+      .setName("Search engine")
+      .setDesc("Which engine the address bar uses when the input is not an address. Custom uses the template below.")
+      .addDropdown((dropdown) => {
+        for (const engine of SEARCH_ENGINES) dropdown.addOption(engine.id, engine.name);
+        dropdown
+          .setValue(this.plugin.settings.searchEngine)
+          .onChange(async (value) => {
+            this.plugin.settings.searchEngine = value;
+            await this.plugin.saveSettings();
+            this.display();
+          });
+      });
+    new Setting(containerEl)
+      .setName("Custom search template")
+      .setDesc("Used by the Custom engine. Keep {query} where the search terms go.")
       .addText((text) =>
         text
           .setPlaceholder(DEFAULT_SEARCH_TEMPLATE)
@@ -142,6 +188,46 @@ export class WebBatSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.homeUrl)
           .onChange(async (value) => {
             this.plugin.settings.homeUrl = value.trim();
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Start page`).setHeading();
+    new Setting(containerEl)
+      .setName("Background image")
+      .setDesc("A vault image drawn behind the start page, for example Images/shelf.jpg. Empty means none.")
+      .addText((text) =>
+        text
+          .setPlaceholder("Images/shelf.jpg")
+          .setValue(this.plugin.settings.startBackground)
+          .onChange(async (value) => {
+            this.plugin.settings.startBackground = value.trim();
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Downloads`).setHeading();
+    new Setting(containerEl)
+      .setName("Ask where to save each download")
+      .setDesc(
+        "When a download starts, the pane asks for a vault folder and writes the file there. Off, files go to the system download folder.",
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.askDownloadFolder).onChange(async (value) => {
+          this.plugin.settings.askDownloadFolder = value;
+          await this.plugin.saveSettings();
+          this.plugin.pushDownloadSettings();
+        }),
+      );
+    new Setting(containerEl)
+      .setName("Download folder")
+      .setDesc("The vault folder the question starts with. Empty means the vault root.")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_DOWNLOAD_FOLDER)
+          .setValue(this.plugin.settings.downloadFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.downloadFolder = value.trim();
             await this.plugin.saveSettings();
           }),
       );
@@ -226,6 +312,15 @@ export class WebBatSettingTab extends PluginSettingTab {
     );
 
     new Setting(containerEl)
+      .setName("Ask before a popup opens a tab")
+      .setDesc("Off by default: a popup opening a new tab is the safe default. On, the pane asks first.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.askPopups).onChange(async (value) => {
+          this.plugin.settings.askPopups = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+    new Setting(containerEl)
       .setName("Allow file:// pages")
       .setDesc("Local HTML files open in the pane. Off by default: local files are readable by any script they load.")
       .addToggle((toggle) =>
@@ -271,6 +366,37 @@ export class WebBatSettingTab extends PluginSettingTab {
             this.plugin.settings.readerFontSize = value;
             await this.plugin.saveSettings();
           }),
+      );
+    new Setting(containerEl)
+      .setName("Reader theme")
+      .setDesc("Background, text and link colours for reader mode.")
+      .addDropdown((dropdown) => {
+        for (const name of Object.keys(READER_THEMES)) dropdown.addOption(name, name);
+        dropdown
+          .setValue(this.plugin.settings.readerTheme)
+          .onChange(async (value) => {
+            this.plugin.settings.readerTheme = readerTheme(value).name;
+            await this.plugin.saveSettings();
+          });
+      });
+    new Setting(containerEl)
+      .setName("Reader mode for every article automatically")
+      .setDesc("After a page loads, turn reader mode on when the page has an article element and enough text.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.autoReader).onChange(async (value) => {
+          this.plugin.settings.autoReader = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+    new Setting(containerEl)
+      .setName("Follow Obsidian's theme for night mode")
+      .setDesc("Turn night mode on for pages while this vault's theme is dark. It reads the vault's theme, not the system's.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.followObsidianTheme).onChange(async (value) => {
+          this.plugin.settings.followObsidianTheme = value;
+          await this.plugin.saveSettings();
+          this.plugin.refreshSiteRules();
+        }),
       );
     new Setting(containerEl)
       .setName("Reader column width")
@@ -357,6 +483,31 @@ export class WebBatSettingTab extends PluginSettingTab {
               .map((host) => `${host}: ${describeRules({ ...this.plugin.settings.siteRules[host] })}`)
               .join(" · "),
     });
+    const styled = Object.entries(this.plugin.settings.siteStyles ?? {}).filter(([, style]) =>
+      hasSiteStyle(style),
+    );
+    new Setting(containerEl)
+      .setName("Custom fonts and colours")
+      .setDesc(
+        styled.length === 0
+          ? "No site has its own font or colours. Set them from the pane's site settings."
+          : styled
+              .map(
+                ([host, style]) =>
+                  `${host}: ${[style.fontFamily, style.textColor, style.background]
+                    .filter((part) => !!part)
+                    .join(", ")}`,
+              )
+              .join(" · "),
+      )
+      .addButton((button) =>
+        button.setButtonText("Clear all").onClick(async () => {
+          this.plugin.settings.siteStyles = {};
+          await this.plugin.saveSettings();
+          this.plugin.refreshSiteRules();
+          this.display();
+        }),
+      );
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Engine`).setHeading();
     new Setting(containerEl)

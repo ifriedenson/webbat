@@ -4,6 +4,7 @@ import type {
   EngineCapabilities,
   EngineEvent,
   EngineKind,
+  PageSize,
   PageSnapshot,
   Rect,
   SiteRules,
@@ -27,6 +28,12 @@ export interface ReaderOptions {
   fontSize?: number;
   /** Column width in pixels. */
   width?: number;
+  /** Page background of the reader column. */
+  background?: string;
+  /** Text colour of the reader column. */
+  color?: string;
+  /** Link colour inside the reader column. */
+  link?: string;
 }
 
 export interface PageHost {
@@ -50,6 +57,24 @@ export interface PageHost {
   capture(): Promise<string | null>;
   /** Chromium's print-to-PDF, base64 encoded, or null. */
   printToPDF(): Promise<string | null>;
+  /** Open the system print dialog for this page. */
+  print(): boolean;
+  /** Save the page as one HTML file. Resolves true when the file was written. */
+  savePage(path: string): Promise<boolean>;
+  /** Replace this page's injected style sheet. An empty string removes it. */
+  setStyle(css: string): void;
+  /** Play, pause or report the page's own media elements. */
+  media(action: "play" | "pause" | "state"): void;
+  /** Read the page's text aloud with the page's own speech synthesis. */
+  speak(text: string): void;
+  stopSpeak(): void;
+  /** Full document size and viewport height, for a full-page capture. */
+  pageSize(): Promise<PageSize | null>;
+  /** Whether the page looks like an article, for the automatic reader mode. */
+  article(): Promise<{ article: boolean; length: number } | null>;
+  scrollTo(y: number): void;
+  /** End this page's renderer, the way a task manager's End process does. */
+  crash(): void;
   /** Mute or unmute this page's audio. Returns the state the engine applied. */
   setMuted(on: boolean): boolean;
   isMuted(): boolean;
@@ -93,6 +118,12 @@ export interface BrowserEngine {
   metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }>;
   /** Turn remembered logins on or off for new page loads. */
   setRememberLogins(on: boolean): void;
+  /** Where downloads go when the user does not pick a folder for each one. */
+  setDownloadDir(dir: string): void;
+  /** Ask the plugin where each download goes before it starts. */
+  setAskDownloads(on: boolean): void;
+  /** Answer a download question: write the paused item at this path. */
+  answerDownload(id: number, path: string): boolean;
   dispose(): void;
 }
 

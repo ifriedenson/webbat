@@ -10,11 +10,16 @@ import { sanitizeSiteRules, rulesFor, writeRules, hostKey } from "./core/siteSet
 import { sanitizeReadingList } from "./core/readingList";
 import { sanitizeTabGroups } from "./core/tabGroups";
 import { sanitizeLogins, saveLogin, originLabel, originKey } from "./core/logins";
-import { DEFAULT_SETTINGS, WebBatSettingTab, type WebBatSettings } from "./settings";
+import { engineById, resolveSearchTemplate } from "./core/searchEngines";
+import { isReaderTheme } from "./core/readerTheme";
+import { hasSiteStyle, sanitizeSiteStyle, type SiteStyle } from "./core/siteStyle";
+import { joinDownloadPath, isInsideVault } from "./core/downloadTarget";
+import { DEFAULT_DOWNLOAD_FOLDER, DEFAULT_SETTINGS, WebBatSettingTab, type WebBatSettings } from "./settings";
 import type { SiteRules } from "./types";
 import { WebBatView } from "./ui/webBatView";
 import { DownloadsModal } from "./ui/downloadsModal";
 import { AskModal } from "./ui/askModal";
+import { DownloadAskModal } from "./ui/downloadAskModal";
 import type { ClipKind, DownloadRecord, EngineEvent, StoredLogin } from "./types";
 
 export default class WebBatPlugin extends Plugin {
@@ -81,6 +86,7 @@ export default class WebBatPlugin extends Plugin {
     this.engine = ChromiumEngine.create(options) ?? createFrameEngine(options);
     this.engine.on((event) => this.handleEngineEvent(event));
     this.pushSiteRules();
+    this.pushDownloadSettings();
     // Chromium's own permission *checks* (navigator.permissions.query) read this
     // map, so a remembered answer must reach it or a page sees a different truth
     // than the one the prompt gave it.
@@ -110,6 +116,127 @@ export default class WebBatPlugin extends Plugin {
   /** Send the current per-site rules to the shared session. */
   pushSiteRules(): void {
     this.engine?.setSiteRules(this.settings.siteRules);
+  }
+
+  /**
+   * Tell the engine where downloads go.
+   *
+   * With the question off, an empty directory means Chromium's own download
+   * folder, which is what a browser without a save dialog does. With it on,
+   * the engine pauses each item and asks the plugin instead.
+   */
+  pushDownloadSettings(): void {
+    const engine = this.engine;
+    if (!engine) return;
+    engine.setAskDownloads(this.settings.askDownloadFolder === true);
+    engine.setDownloadDir("");
+  }
+
+  /** The template the address bar uses, from the picker and the custom field. */
+  searchTemplate(): string {
+    return resolveSearchTemplate({
+      searchEngine: this.settings.searchEngine,
+      searchTemplate: this.settings.searchTemplate,
+    });
+  }
+
+  /** The vault's own theme, which is not the system's. */
+  vaultIsDark(): boolean {
+    return !!document.body.classList.contains("theme-dark");
+  }
+
+  siteStyleFor(urlOrHost: string): SiteStyle {
+    const host = hostKey(urlOrHost) || urlOrHost;
+    return sanitizeSiteStyle(this.settings.siteStyles?.[host]);
+  }
+
+  setSiteStyle(urlOrHost: string, style: SiteStyle): void {
+    const host = hostKey(urlOrHost) || urlOrHost;
+    if (!host) return;
+    const clean = sanitizeSiteStyle(style);
+    const next = { ...(this.settings.siteStyles ?? {}) };
+    if (hasSiteStyle(clean)) next[host] = clean;
+    else delete next[host];
+    this.settings.siteStyles = next;
+    void this.saveSettings();
+    for (const view of this.getViews()) view.applySiteStyles();
+  }
+
+  /** An absolute path for a vault-relative path, or "" when there is no folder. */
+  vaultAbsolutePath(relative: string): string {
+    const base = this.vaultBasePath().replace(/[\\/]+$/, "");
+    if (!base) return "";
+    const parts = (relative ?? "")
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((part) => part && part !== "." && part !== "..");
+    return [base, ...parts].join("/");
+  }
+
+  /** The absolute path of the vault folder, or "" when the adapter has none. */
+  private vaultBasePath(): string {
+    const adapter = this.app.vault.adapter as unknown as { getBasePath?: () => string };
+    try {
+      const base = typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "";
+      return typeof base === "string" ? base : "";
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * A download is paused and waiting for a place to go.
+   *
+   * The question is a modal, so the page steps aside and the prompt is never
+   * hidden under the native view. A private tab is never asked: the file is
+   * written outside the vault, which would leave a trace of a private session.
+   */
+  private askDownload(id: number, filename: string): void {
+    const engine = this.engine;
+    if (!engine) return;
+    const base = this.vaultBasePath();
+    if (!base) {
+      engine.cancelDownload(id);
+      new Notice(`${PLUGIN_NAME}: this vault has no folder on disk, so ${filename} was not saved.`);
+      return;
+    }
+    new DownloadAskModal(this.app, {
+      filename,
+      folder: this.settings.downloadFolder || DEFAULT_DOWNLOAD_FOLDER,
+      onSave: (folder) => {
+        const path = joinDownloadPath(base, folder, filename);
+        if (!isInsideVault(base, path)) {
+          engine.cancelDownload(id);
+          new Notice(`${PLUGIN_NAME}: that folder is outside the vault, so ${filename} was not saved.`);
+          return;
+        }
+        this.settings.downloadFolder = folder.trim();
+        void this.saveSettings();
+        void this.writeDownload(id, path);
+      },
+      onCancel: () => {
+        engine.cancelDownload(id);
+        new Notice(`${PLUGIN_NAME}: ${filename} was not downloaded.`);
+      },
+    }).open();
+  }
+
+  /** Make the folder, then let Chromium write the paused file there. */
+  private async writeDownload(id: number, path: string): Promise<void> {
+    const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    const relative = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    try {
+      const base = this.vaultBasePath();
+      const rel = relative.startsWith(base) ? relative.slice(base.length).replace(/^\/+/, "") : "";
+      if (rel && !this.app.vault.getAbstractFileByPath(rel)) {
+        await this.app.vault.createFolder(rel).catch(() => undefined);
+      }
+    } catch {
+      /* the folder may already exist outside the vault index */
+    }
+    void folder;
+    const ok = this.engine?.answerDownload(id, path) === true;
+    if (!ok) new Notice(`${PLUGIN_NAME}: the download could not be resumed at ${path}.`);
   }
 
   /** Called after a site rule or the global dark switch changes. */
@@ -159,6 +286,9 @@ export default class WebBatPlugin extends Plugin {
         return;
       case "login-captured":
         this.offerLogin(event.origin, event.username, event.password);
+        return;
+      case "download-ask":
+        this.askDownload(event.id, event.filename);
         return;
       default:
         return;
@@ -534,6 +664,20 @@ export default class WebBatPlugin extends Plugin {
     viewCommand("open-external", `${PLUGIN_NAME}: open page in default browser`, (view) =>
       view.openExternalCurrent(),
     );
+    viewCommand("close-other-tabs", `${PLUGIN_NAME}: close all other tabs`, (view) =>
+      void view.closeOtherTabs(),
+    );
+    viewCommand("print", `${PLUGIN_NAME}: print this page`, (view) => view.printPage());
+    viewCommand("save-page", `${PLUGIN_NAME}: save this page as an HTML file`, (view) =>
+      void view.savePageHtml(),
+    );
+    viewCommand("listen", `${PLUGIN_NAME}: listen to this page`, (view) => view.toggleListen());
+    viewCommand("full-page-screenshot", `${PLUGIN_NAME}: capture the whole page`, (view) =>
+      void view.captureFullPage(),
+    );
+    viewCommand("import-bookmarks", `${PLUGIN_NAME}: import a bookmarks file`, (view) =>
+      view.showImportBookmarks(),
+    );
 
     const clipCommand = (id: string, name: string, kind: ClipKind): void => {
       this.addCommand({
@@ -600,6 +744,24 @@ export default class WebBatPlugin extends Plugin {
         ? merged.captureFolder
         : DEFAULT_SETTINGS.captureFolder;
     merged.searchSuggestions = merged.searchSuggestions === true;
+    merged.searchEngine = engineById(merged.searchEngine)?.id ?? "duckduckgo";
+    merged.askPopups = merged.askPopups === true;
+    merged.askDownloadFolder = merged.askDownloadFolder !== false;
+    merged.autoReader = merged.autoReader === true;
+    merged.followObsidianTheme = merged.followObsidianTheme === true;
+    merged.readerTheme = isReaderTheme(merged.readerTheme) ? merged.readerTheme : "light";
+    merged.downloadFolder =
+      typeof merged.downloadFolder === "string" ? merged.downloadFolder.trim() : DEFAULT_DOWNLOAD_FOLDER;
+    merged.startBackground =
+      typeof merged.startBackground === "string" ? merged.startBackground.trim() : "";
+    const styles: Record<string, SiteStyle> = {};
+    if (merged.siteStyles && typeof merged.siteStyles === "object") {
+      for (const [host, raw] of Object.entries(merged.siteStyles)) {
+        const clean = sanitizeSiteStyle(raw);
+        if (host && hasSiteStyle(clean)) styles[host] = clean;
+      }
+    }
+    merged.siteStyles = styles;
     merged.darkPages = merged.darkPages === true;
     merged.rememberLogins = merged.rememberLogins === true;
     if (typeof merged.defaultZoom !== "number" || !Number.isFinite(merged.defaultZoom)) {

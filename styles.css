@@ -1049,3 +1049,203 @@ input.webbat-start-input {
   white-space: nowrap;
   flex: 1;
 }
+
+/* ------------------------------------------------ loading, error and media */
+
+.webbat-progress {
+  position: relative;
+  height: 2px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  background: var(--background-modifier-border);
+}
+
+.webbat-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  background: var(--interactive-accent);
+  animation: webbat-progress-slide 1.1s ease-in-out infinite;
+}
+
+.webbat-progress.is-hidden {
+  display: none;
+}
+
+@keyframes webbat-progress-slide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+
+.webbat-media-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-media-chip.is-hidden {
+  display: none;
+}
+
+.webbat-media-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-normal);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.webbat-media-button:hover {
+  background: var(--background-modifier-hover);
+}
+
+.webbat-media-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.webbat-error {
+  position: absolute;
+  inset: 0;
+  padding: 24px;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: var(--background-primary);
+}
+
+.webbat-error.is-hidden {
+  display: none;
+}
+
+.webbat-error-card {
+  max-width: 560px;
+  margin-top: 8vh;
+  padding: 18px 20px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.webbat-error-card h4 {
+  margin: 0 0 8px;
+  font-size: var(--font-ui-medium);
+}
+
+.webbat-error-text {
+  margin: 0 0 8px;
+  color: var(--text-error);
+  overflow-wrap: anywhere;
+}
+
+.webbat-error-url {
+  margin: 0 0 14px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------- start page image */
+
+.webbat-start.has-background {
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.webbat-start.has-background h3,
+.webbat-start.has-background .webbat-start-form,
+.webbat-start.has-background .webbat-start-section,
+.webbat-start.has-background .webbat-start-note {
+  position: relative;
+  padding: 12px 14px;
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 18%);
+  opacity: 0.96;
+}
+
+.webbat-start.has-background .webbat-start-form {
+  padding: 6px;
+}
+
+/* ------------------------------------------------------ site style and import */
+
+.webbat-site-style {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 16px;
+  max-width: 460px;
+}
+
+.webbat-site-style-row {
+  display: grid;
+  grid-template-columns: 1fr 130px;
+  align-items: center;
+  gap: 8px;
+}
+
+.webbat-site-style-row input {
+  width: 100%;
+}
+
+.webbat-site-style-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-bm-tools {
+  margin: 0 0 12px;
+}
+
+.webbat-bm-editform {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  margin: 4px 0 10px 0;
+}
+
+.webbat-bm-editform input {
+  width: 100%;
+}
+
+.webbat-download-ask .webbat-download-folder {
+  width: 100%;
+  margin: 6px 0;
+}
+
+.webbat-download-path {
+  margin: 4px 0 12px;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.webbat-import-text {
+  width: 100%;
+  margin: 8px 0 12px;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  resize: vertical;
+}
+
+.webbat-tasks-end:hover {
+  color: var(--text-error);
+}

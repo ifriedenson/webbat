@@ -482,8 +482,9 @@ async function stopObsidian() {
 async function sizeWindow(width, height) {
   await app(`(() => {
     const win = require('@electron/remote').getCurrentWindow();
-    win.setSize(${width}, ${height});
-    win.center();
+    // The content size, so the page itself is exactly ${width}×${height}.
+    win.setContentSize(${width}, ${height});
+    win.setPosition(0, 0);
     win.show();
     win.focus();
     win.webContents.focus();
@@ -1236,6 +1237,167 @@ async function main() {
       })()`);
       assert(/"Isaac"/.test(saved), `the value was not kept (${String(saved).slice(0, 200)})`);
       return `typed into the PDF's text field; the value is in the sidecar`;
+    });
+
+    await step("34-print-preview.png", async () => {
+      await closeModals();
+      await app(`(async () => {
+        document.querySelectorAll('.modal-container').forEach((el) => el.remove());
+        const view = ${VIEW};
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 1800));
+        await view.showPrintPreview();
+        await new Promise((r) => setTimeout(r, 2500));
+        return true;
+      })()`, 90000);
+      const summary = await waitUntil(
+        `(() => { const el = document.querySelector('.webbat-print-summary'); return el && el.textContent && el.textContent; })()`,
+        { timeoutMs: 20000, label: "the print summary" },
+      );
+      const paper = await app(`(() => { const el = document.querySelector('.webbat-print-paper'); if (!el) return ''; const box = el.getBoundingClientRect(); return Math.round(box.width) + 'x' + Math.round(box.height); })()`);
+      assert(/page/i.test(String(summary)), `the summary is ${JSON.stringify(summary)}`);
+      return `paper ${paper}, ${summary}`;
+    });
+
+    await step("35-downloads-window.png", async () => {
+      await closeModals();
+      await app(`(async () => {
+        document.querySelectorAll('.modal-container').forEach((el) => el.remove());
+        const plugin = ${PLUGIN};
+        if (!plugin.settings.downloads.some((item) => item.filename === 'webbat-visual.pdf')) {
+          plugin.settings.downloads = [
+            { id: 'visual-1', url: '${base}/doc.pdf', filename: 'webbat-visual.pdf', savePath: 'WebBat downloads/doc.pdf', state: 'completed', receivedBytes: 48213, totalBytes: 48213, startedAt: Date.now() },
+            ...plugin.settings.downloads
+          ];
+          await plugin.saveSettings();
+        }
+        const view = ${VIEW};
+        const button = Array.from(view.toolbarEl.querySelectorAll('button')).find((el) => /download/i.test(el.getAttribute('aria-label') || ''));
+        if (button) button.click();
+        await new Promise((r) => setTimeout(r, 900));
+        return true;
+      })()`);
+      const rows = await waitUntil(
+        `(() => { const n = document.querySelectorAll('.webbat-downloads-modal [data-download-id]').length; return n > 0 && n; })()`,
+        { timeoutMs: 8000, label: "a downloads row" },
+      );
+      const title = await app(`(() => (document.querySelector('.webbat-downloads-modal h2') || {}).textContent || '')()`);
+      assert(/download/i.test(title), `the window's title is ${JSON.stringify(title)}`);
+      return `${rows} row(s) in the downloads window, opened from the toolbar button`;
+    });
+
+    await step("36-history-range.png", async () => {
+      await closeModals();
+      await app(`(async () => {
+        document.querySelectorAll('.modal-container').forEach((el) => el.remove());
+        const view = ${VIEW};
+        await view.navigate('${base}/a');
+        await new Promise((r) => setTimeout(r, 900));
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 900));
+        // A saved vault can be thin on history, and the shot needs rows. Three
+        // visits from today are added before the view opens.
+        const plugin = ${PLUGIN};
+        const now = Date.now();
+        // An earlier step switches to the work profile, and this view shows only
+        // the active profile's rows.
+        const profile = plugin.settings.activeProfile || 'default';
+        const seeded = [
+          { url: '${base}/a', title: 'Alpha — WebBat fixture', visits: 4, firstVisit: now - 7200000, lastVisit: now - 600000, profile },
+          { url: '${base}/article', title: 'A long article — WebBat fixture', visits: 2, firstVisit: now - 5400000, lastVisit: now - 1800000, profile },
+          { url: '${base}/b', title: 'Beta — WebBat fixture', visits: 1, firstVisit: now - 3600000, lastVisit: now - 3000000, profile }
+        ];
+        plugin.settings.history = [
+          ...seeded.filter((row) => !plugin.settings.history.some((item) => item.url === row.url && item.profile === profile)),
+          ...plugin.settings.history
+        ];
+        await plugin.saveSettings();
+        view.showHistory();
+        await new Promise((r) => setTimeout(r, 800));
+        // Every row is shown, with today as the range: the shot is the view
+        // itself, not one search for one word.
+        // The day is the local day: the history's day key is local time.
+        const nowDate = new Date();
+        const today = nowDate.getFullYear() + '-' +
+          String(nowDate.getMonth() + 1).padStart(2, '0') + '-' +
+          String(nowDate.getDate()).padStart(2, '0');
+        const from = document.querySelector('.webbat-history-from');
+        const to = document.querySelector('.webbat-history-to');
+        if (from) { from.value = today; from.dispatchEvent(new Event('change', { bubbles: true })); }
+        if (to) { to.value = today; to.dispatchEvent(new Event('change', { bubbles: true })); }
+        await new Promise((r) => setTimeout(r, 500));
+        return true;
+      })()`);
+      await sleep(1200);
+      const info = JSON.parse(
+        await app(`JSON.stringify({
+          rows: document.querySelectorAll('.webbat-history-row').length,
+          modals: document.querySelectorAll('.webbat-history-modal').length,
+          count: (document.querySelector('.webbat-history-count') || {}).textContent || '',
+          empty: (document.querySelector('.webbat-history-empty') || {}).textContent || '',
+          history: ${PLUGIN}.settings.history.length,
+          active: ${PLUGIN}.settings.activeProfile
+        })`),
+      );
+      assert(info.rows > 0, `no history row: ${JSON.stringify(info)}`);
+      return `${info.rows} row(s), count ${JSON.stringify(info.count)}`;
+    });
+
+    await step("37-pdf-text-view.png", async () => {
+      await app(`(async () => {
+        document.querySelectorAll('.modal-container .modal-close-button').forEach((el) => el.click());
+        await new Promise((r) => setTimeout(r, 700));
+        await ${VIEW}.navigate('${base}/doc.pdf');
+        await new Promise((r) => setTimeout(r, 3000));
+        const button = document.querySelector('.webbat-pdf-textview');
+        if (button) button.click();
+        await new Promise((r) => setTimeout(r, 1400));
+        return true;
+      })()`, 60000);
+      const line = await waitUntil(
+        `(() => { const el = document.querySelector('.webbat-pdf-fallback-line'); return el && el.textContent && el.textContent; })()`,
+        { timeoutMs: 15000, label: "the fallback line" },
+      );
+      const chars = await app(`((document.querySelector('.webbat-pdf-fallback-text') || {}).textContent || '').length`);
+      assert(chars > 10, `the text view holds ${chars} characters`);
+      return `${chars} characters of page text, line: ${line}`;
+    });
+
+    await step("38-profile-bookmarks.png", async () => {
+      const state = JSON.parse(
+        await app(`(async () => {
+          // The PDF viewer from the step before must be gone from the screen, not
+          // only closed: the shot is the pane.
+          document.querySelectorAll('.modal-container .modal-close-button').forEach((el) => el.click());
+          await new Promise((r) => setTimeout(r, 700));
+          document.querySelectorAll('.modal-container').forEach((el) => el.remove());
+          const plugin = ${PLUGIN};
+          plugin.settings.profiles = [...plugin.settings.profiles, { id: 'reading', name: 'Reading' }];
+          await plugin.saveSettings();
+          await plugin.setProfile('reading');
+          await new Promise((r) => setTimeout(r, 1600));
+          plugin.settings.bookmarks = [...plugin.settings.bookmarks, { title: 'Reading only', url: '${base}/article', folder: '' }];
+          plugin.settings.homeUrl = '${base}/article';
+          await plugin.saveSettings();
+          await plugin.activate();
+          await new Promise((r) => setTimeout(r, 1400));
+          const view = plugin.activeView();
+          await view.navigate('${base}/article');
+          await new Promise((r) => setTimeout(r, 1800));
+          const bar = view.contentEl.querySelector('.webbat-bookmarksbar');
+          return JSON.stringify({
+            label: (view.contentEl.querySelector('.webbat-profile') || {}).textContent || '',
+            bar: bar ? bar.textContent : '',
+            home: plugin.settings.homeUrl,
+            bookmark: plugin.settings.bookmarks.some((item) => item.title === 'Reading only'),
+            manager: !!document.querySelector('.webbat-bookmarks-modal') || !!(view.contentEl.querySelector('.webbat-bookmarksbar'))
+          });
+        })()`, 90000),
+      );
+      assert(state.label === "Reading", `the toolbar says ${JSON.stringify(state.label)}`);
+      assert(state.bookmark === true, `the profile's bookmarks are ${JSON.stringify(state.bar)}`);
+      await focusPane();
+      return `profile Reading, its own bookmark in the bar, home ${state.home}`;
     });
   }
 

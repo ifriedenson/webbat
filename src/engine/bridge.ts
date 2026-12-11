@@ -165,6 +165,10 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
   var background = typeof opts.background === "string" && opts.background ? opts.background : "#fbfbf8";
   var color = typeof opts.color === "string" && opts.color ? opts.color : "#1b1b1b";
   var link = typeof opts.link === "string" && opts.link ? opts.link : "#1d4ed8";
+  // Safari's reader lets a reader pick a face and a line height; both are
+  // plain CSS values chosen by the plugin, so the page needs no stylesheet.
+  var fontFamily = typeof opts.fontFamily === "string" && opts.fontFamily ? opts.fontFamily : "Georgia,'Iowan Old Style','Times New Roman',serif";
+  var lineHeight = Number(opts.lineHeight) > 0 ? Math.min(2.2, Math.max(1.2, Number(opts.lineHeight))) : 1.7;
   var state = window.__webbatReader;
   if (state && state.on) {
     try {
@@ -210,7 +214,7 @@ export const PAGE_READER_SCRIPT = String.raw`(function (options) {
 
   var frame = document.createElement("div");
   frame.setAttribute("data-webbat-reader", "1");
-  frame.style.cssText = "max-width:" + width + "px;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:" + fontSize + "px;line-height:1.7;color:" + color + ";background:" + background + ";";
+  frame.style.cssText = "max-width:" + width + "px;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:" + fontFamily + ";font-size:" + fontSize + "px;line-height:" + lineHeight + ";color:" + color + ";background:" + background + ";";
   var heading = document.createElement("h1");
   heading.textContent = String(document.title || "");
   heading.style.cssText = "font-size:1.9rem;line-height:1.25;margin:0 0 1.5rem;";
@@ -367,6 +371,11 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
   // The answer waiting for the next will-download: Chromium only accepts a
   // save path inside that callback, so an answered download is fetched again.
   var pendingAnswer = null;
+  // A download waiting for the plugin's answer: its address and its session.
+  // The transfer is cancelled at once and fetched again when the answer comes,
+  // because Chromium takes a save path only inside will-download and pausing a
+  // transfer until the answer is ready is not safe on every Electron build.
+  var awaitingAnswer = new Map();
   // Items dropped on purpose, so their "done" cannot overwrite the new record.
   var supersededItems = new WeakSet();
   var permissionDecisions = config.permissionDecisions || {};
@@ -614,9 +623,12 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
         // the path the user chose, and it keeps the record's id.
         try { item.setSavePath(reuse.path); } catch (e) {}
       } else if (askDownloads) {
-        // Hold the transfer until the plugin says where the file goes.
-        try { item.pause(); } catch (e) {}
+        // No save path yet: cancel this item and keep its address for the
+        // answer, which fetches the same file straight into the vault.
+        awaitingAnswer.set(id, { url: String(item.getURL() || ""), ses: ses });
         push({ type: "download-ask", id: id, filename: String(item.getFilename() || "download") });
+        try { supersededItems.add(item); } catch (e) {}
+        try { item.cancel(); } catch (e) {}
       } else {
         try { item.setSavePath(chooseSavePath(item.getFilename())); } catch (e) {}
       }
@@ -1025,6 +1037,60 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       return value;
     },
 
+    /**
+     * Freeze a background page with Chromium's own lifecycle state. A frozen
+     * page keeps its document, scroll position and form values; only its
+     * timers stop, which is what a browser does with a sleeping tab.
+     */
+    freeze: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return Promise.resolve(false); }
+      var dbg = null;
+      var attachedHere = false;
+      try {
+        dbg = entry.wc.debugger;
+        if (!dbg.isAttached()) { dbg.attach("1.3"); attachedHere = true; }
+      } catch (e) { return Promise.resolve(false); }
+      try {
+        return dbg.sendCommand("Page.setWebLifecycleState", { state: "frozen" }).then(function () {
+          entry.frozen = true;
+          return true;
+        }).catch(function () {
+          entry.frozen = false;
+          // Leave the debugger as it was found: a failed freeze must not keep
+          // the page's DevTools channel open.
+          if (attachedHere) { try { dbg.detach(); } catch (e2) {} }
+          return false;
+        });
+      } catch (e) {
+        if (attachedHere) { try { dbg.detach(); } catch (e2) {} }
+        return Promise.resolve(false);
+      }
+    },
+
+    thaw: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return Promise.resolve(false); }
+      var dbg = null;
+      var attachedHere = false;
+      try {
+        dbg = entry.wc.debugger;
+        if (!dbg.isAttached()) { dbg.attach("1.3"); attachedHere = true; }
+      } catch (e) { return Promise.resolve(false); }
+      try {
+        return dbg.sendCommand("Page.setWebLifecycleState", { state: "active" }).then(function () {
+          entry.frozen = false;
+          return true;
+        }).catch(function () {
+          if (attachedHere) { try { dbg.detach(); } catch (e2) {} }
+          return false;
+        });
+      } catch (e) {
+        if (attachedHere) { try { dbg.detach(); } catch (e2) {} }
+        return Promise.resolve(false);
+      }
+    },
+
     find: function (hostId, text, forward, findNext) {
       var entry = withHost(hostId);
       if (!entry) { return 0; }
@@ -1101,13 +1167,36 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
      * Chromium's own print-to-PDF, the same engine Chrome's "Save as PDF" uses.
      * The bytes go back as base64 so the plugin can write them into the vault.
      */
-    pdf: function (hostId, token) {
+    pdf: function (hostId, token, options) {
       var entry = withHost(hostId);
       if (!entry) {
         push({ type: "pdf", hostId: hostId, token: token, data: null });
         return;
       }
-      entry.wc.printToPDF({ printBackground: true, preferCSSPageSize: true }).then(function (buffer) {
+      var print = { printBackground: true, preferCSSPageSize: true };
+      if (options && typeof options === "object") {
+        if (typeof options.pageRanges === "string" && options.pageRanges) { print.pageRanges = options.pageRanges; }
+        if (typeof options.pageSize === "string" && options.pageSize) {
+          print.pageSize = options.pageSize;
+          // A named paper size must win over a CSS @page rule, or the choice
+          // would silently do nothing on a page that sets its own size.
+          print.preferCSSPageSize = false;
+        }
+        if (typeof options.landscape === "boolean") { print.landscape = options.landscape; }
+        if (typeof options.printBackground === "boolean") { print.printBackground = options.printBackground; }
+        if (typeof options.scale === "number" && isFinite(options.scale)) {
+          print.scale = Math.min(2, Math.max(0.1, options.scale));
+        }
+        if (options.margins && typeof options.margins === "object") {
+          print.margins = {
+            top: Number(options.margins.top) || 0,
+            right: Number(options.margins.right) || 0,
+            bottom: Number(options.margins.bottom) || 0,
+            left: Number(options.margins.left) || 0
+          };
+        }
+      }
+      entry.wc.printToPDF(print).then(function (buffer) {
         var data = null;
         try { data = buffer ? buffer.toString("base64") : null; } catch (e) { data = null; }
         push({ type: "pdf", hostId: hostId, token: token, data: data });
@@ -1146,6 +1235,60 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       return out;
     },
 
+    /**
+     * Every process the app runs, from Electron's own metrics: the browser
+     * process, the GPU process, utilities and each page's renderer.
+     */
+    appMetrics: function () {
+      var out = [];
+      try {
+        var list = electron.app.getAppMetrics();
+        for (var i = 0; i < list.length; i++) {
+          var metric = list[i];
+          var title = "";
+          try { title = String(metric.name || metric.serviceName || ""); } catch (e) { title = ""; }
+          out.push({
+            pid: Number(metric.pid || 0),
+            type: String(metric.type || "Unknown"),
+            cpu: metric.cpu && typeof metric.cpu.percentCPUUsage === "number"
+              ? Math.round(metric.cpu.percentCPUUsage * 10) / 10
+              : 0,
+            memory: metric.memory && typeof metric.memory.workingSetSize === "number"
+              ? Math.round(metric.memory.workingSetSize / 1024)
+              : 0,
+            title: title
+          });
+        }
+      } catch (e) {}
+      return out;
+    },
+
+    /**
+     * The operating system's keychain, through Electron's safeStorage. When no
+     * keychain is available this answers null, and the plugin keeps the secret
+     * out of the data file instead of writing it in the clear.
+     */
+    safeEncrypt: function (text) {
+      try {
+        var safe = electron.safeStorage;
+        if (!safe || typeof safe.isEncryptionAvailable !== "function" || !safe.isEncryptionAvailable()) { return null; }
+        if (typeof Buffer === "undefined") { return null; }
+        var buffer = safe.encryptString(String(text || ""));
+        return buffer && buffer.toString ? buffer.toString("base64") : null;
+      } catch (e) { return null; }
+    },
+
+    safeDecrypt: function (data) {
+      try {
+        var safe = electron.safeStorage;
+        if (!safe || typeof safe.isEncryptionAvailable !== "function" || !safe.isEncryptionAvailable()) { return null; }
+        if (typeof Buffer === "undefined") { return null; }
+        var buffer = Buffer.from(String(data || ""), "base64");
+        if (!buffer || !buffer.length) { return null; }
+        return String(safe.decryptString(buffer));
+      } catch (e) { return null; }
+    },
+
     setDownloadDir: function (dir) {
       downloadDir = String(dir || "");
       return downloadDir;
@@ -1158,18 +1301,25 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
 
     /** The plugin chose a path for a paused download: write there and resume. */
     answerDownload: function (id, path) {
-      var item = downloads.get(id);
-      var ses = downloadSessions.get(id);
-      if (!item || !ses) { return false; }
       var url = "";
-      try { url = String(item.getURL() || ""); } catch (e) { return false; }
-      if (!url) { return false; }
-      // Chromium only takes a save path inside will-download, and the paused
-      // item is past that point. Drop it and fetch the same URL again with the
-      // chosen path waiting for the new item; it keeps this record's id.
-      try { supersededItems.add(item); } catch (e) {}
+      var ses = null;
+      var waiting = awaitingAnswer.get(id);
+      if (waiting) {
+        awaitingAnswer.delete(id);
+        url = waiting.url;
+        ses = waiting.ses;
+      } else {
+        var item = downloads.get(id);
+        ses = downloadSessions.get(id);
+        if (!item || !ses) { return false; }
+        try { url = String(item.getURL() || ""); } catch (e) { return false; }
+        if (!url) { return false; }
+        // Chromium only takes a save path inside will-download, so the item is
+        // dropped and the same address is fetched again with the chosen path.
+        try { supersededItems.add(item); } catch (e) {}
+      }
+      if (!url || !ses) { return false; }
       pendingAnswer = { id: id, url: url, path: String(path) };
-      try { item.cancel(); } catch (e) {}
       try {
         ses.downloadURL(url);
         return true;

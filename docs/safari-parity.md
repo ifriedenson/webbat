@@ -1,7 +1,7 @@
 # WebBat and Safari: what matches, what does not
 
 This page compares the things a person can do in Safari on macOS and in Safari on iOS with the
-things a person can do in WebBat 0.5.0. It is a feature comparison, not an engine comparison.
+things a person can do in WebBat 0.7.0. It is a feature comparison, not an engine comparison.
 
 Chrome is WebBat's reference, because Electron is Chromium. Safari is the other browser a reader is
 likely to come from, so this page also says where Safari adds something Chrome does not have, and
@@ -126,11 +126,11 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Import Safari's bookmarks file | Yes, the HTML export Safari writes | Added in 0.5.0 |
 | iCloud bookmarks | No | Cannot: no sync |
 | **Private browsing** | | |
-| A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition, is never written to history, and its cookies are gone when it closes |
+| A session that keeps no history and no cookies | Yes: a private tab on a throwaway partition | Added in 0.3.0. It is never written to history, its cookies are gone when it closes, and a saved login is not filled into it |
 | A separate private window | No | Cannot: a plugin cannot open a browser window of its own |
 | Lock private tabs with Touch ID | No | Cannot: the pane has no access to the platform authenticator |
 | **Autofill and passwords** | | |
-| Remember a login for a site | Partial: plain text in the vault's plugin data | Added in 0.3.0. Off by default, never sent anywhere, no master password |
+| Remember a login for a site | Yes: encrypted with the operating system's keychain (Electron safeStorage) | Added in 0.3.0, encrypted in 0.7.0. Off by default, never sent anywhere. When no keychain is available nothing is written, and a plain-text row from 0.6.0 is encrypted on the next start |
 | Fill the username and password | Yes, on a site with a saved login | Added in 0.3.0 |
 | Passkeys | No | Cannot: Electron does not expose the platform authenticator to a plugin's session |
 | Credit-card autofill | No | Cannot: that needs encrypted storage, and a plugin renderer has no keychain access |
@@ -154,7 +154,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Keyboard shortcuts** | | |
 | Default hotkeys for the main commands | Yes | Added in 0.3.1 |
 | A shortcuts list inside the pane | Yes | Added in 0.3.1 |
-| Safari's exact ⌘ bindings | Partial | Added in 0.3.1: Obsidian owns the keymap, so ⌘F and ⌘T stay Obsidian's. WebBat uses ⇧⌘ combinations and lists them |
+| Safari's exact ⌘ bindings | No: ⇧⌘ combinations instead | Cannot: Obsidian owns the keymap, so ⌘F and ⌘T stay Obsidian's. WebBat uses ⇧⌘ combinations and lists them in the shortcuts window |
 | Change a shortcut | Yes, through Obsidian's hotkey settings | Added in 0.3.1 |
 | **Night mode** | | |
 | Forced dark for a page | Yes, a colour filter | Added in 0.3.0. Safari has no night mode at all, so there is nothing to match here |
@@ -167,7 +167,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Media controls in the pane | Yes, a play/pause chip while a tab plays sound | Added in 0.5.0 |
 | Autoplay blocking | Yes, per site | Added in 0.3.0 |
 | **Processes** | | |
-| A process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Safari's Activity Monitor |
+| A process and memory per tab | Yes: every process, with CPU, memory and a total | Added in 0.4.0; the whole list in 0.7.0. It reads Electron's own process metrics, so it shows the browser process, the GPU, utilities and each page's renderer |
 | **Out of reach** | | |
 | The WebKit engine | No | Cannot: Electron has one engine, Chromium, and no way to swap it |
 | Safari extensions | No | Cannot: Chromium's extension APIs are not exposed to a plugin renderer |
@@ -179,7 +179,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Handoff and Continuity | No | Cannot: operating-system features with no plugin API |
 | **Mobile (iOS)** | | |
 | The browser pane on iOS | No | Cannot: mobile Obsidian has no Electron, so there is no Chromium view to put in a pane |
-| Reading list, bookmarks, history and tab groups on iOS | Partial: they live in the vault's plugin data and travel with the vault | Cannot: there is no pane on iOS to open them in. The data is there; the browser is not |
+| Reading list, bookmarks, history and tab groups on iOS | No | Cannot: there is no pane on iOS to open them in. The data travels with the vault; the browser is not there |
 | Share a page from Safari into WebBat | No | Cannot: that is Obsidian mobile's own share extension, not this plugin's |
 
 ## Where Safari adds something Chrome does not
@@ -194,7 +194,7 @@ so where it cannot.
 | Tab overview | No grid view | Added in 0.3.1 |
 | Share sheet | No system share sheet | Cannot: no share sheet from a plugin renderer. Copy as Markdown and send to a note cover the vault side |
 | iCloud tabs | Chrome syncs tabs through an account | Cannot: no account, no sync |
-| Reader typography | Chrome has no reader mode at all | Partial: text size and column width, added in 0.3.1 |
+| Reader typography | Chrome has no reader mode at all | Yes: text size, column width, typeface (serif, sans or monospace) and line height, added in 0.3.1 and 0.7.0 |
 | Hide IP address and Private Relay | No equivalent | Cannot: network policy in the host app |
 | Web apps and Add to Dock | Chrome has installed web apps | Cannot: a plugin cannot install an app |
 | Picture in Picture | Chrome has it | Cannot: needs a window |
@@ -211,7 +211,7 @@ does not have in a form a pane can copy.
 | What is a tab group? | A named set of tabs you switch between | Coloured groups inside one window | Safari's model, as a saved list of URLs. A pane has one strip, so a live group would be a second strip |
 | Reading list or reader? | Both: a list to read later, and a reader view | Reader is not built in | Both, as separate things: the list holds URLs, reader reformats the page |
 | Private browsing | A separate private window | A separate incognito window | Neither: a private tab on a throwaway partition. A plugin cannot open a window |
-| Downloads | A toolbar button and a popover | A downloads page and a bubble | Chrome's model: a panel with pause, resume and clear |
+| Downloads | A toolbar button and a popover | A downloads page and a bubble | Chrome's model: a list window with pause, resume and clear |
 | PDF viewer | PDFKit, with annotation | Chromium's viewer | WebBat's own pdf.js viewer, with forms and marks kept beside the file |
 | Where passwords come from | iCloud Keychain | Google Password Manager | Neither: an opt-in plain-text entry in the vault's plugin data |
 | Extensions | Safari extensions and content blockers | Chrome Web Store | Neither: no extension APIs in a plugin renderer |

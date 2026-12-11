@@ -7,10 +7,12 @@
  */
 
 import type {
+  AppMetric,
   EngineCapabilities,
   EngineEvent,
   PageSize,
   PageSnapshot,
+  PrintToPdfOptions,
   Rect,
   SiteRules,
 } from "../types";
@@ -127,9 +129,16 @@ class FrameHost implements PageHost {
   reader(_options?: ReaderOptions): void {
     // Reader mode rewrites the page; a cross-origin frame cannot be reached.
   }
-  printToPDF(): Promise<string | null> {
+  printToPDF(_options?: PrintToPdfOptions): Promise<string | null> {
     // A frame is part of Obsidian's own surface, so there is no page to print.
     return Promise.resolve(null);
+  }
+  freeze(): Promise<boolean> {
+    // A frame has no Chromium lifecycle state to set.
+    return Promise.resolve(false);
+  }
+  thaw(): Promise<boolean> {
+    return Promise.resolve(false);
   }
   print(): boolean {
     // Printing would print Obsidian's window, not the page.
@@ -219,6 +228,20 @@ export class FrameEngine implements BrowserEngine {
   metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }> {
     // A frame has no process of its own to report.
     return [];
+  }
+
+  appMetrics(): Promise<AppMetric[]> {
+    // Without Electron's remote module there is no process list to read.
+    return Promise.resolve([]);
+  }
+
+  safeEncrypt(): Promise<string | null> {
+    // No keychain here, so the caller must not write the secret at all.
+    return Promise.resolve(null);
+  }
+
+  safeDecrypt(): Promise<string | null> {
+    return Promise.resolve(null);
   }
 
   createHost(id: string): PageHost {

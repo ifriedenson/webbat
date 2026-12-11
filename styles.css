@@ -1332,3 +1332,348 @@ input.webbat-start-input {
 .setting-item:has(.webbat-settings-textarea) .setting-item-control {
   width: 100%;
 }
+
+/* ------------------------------------------------ 0.7.0: downloads bubble */
+
+.webbat-downloads-bubble {
+  position: absolute;
+  z-index: 60;
+  width: 320px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+}
+
+.webbat-downloads-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+}
+
+.webbat-downloads-bubble-title {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+}
+
+.webbat-downloads-bubble-all {
+  background: none;
+  border: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+  padding: 0;
+}
+
+.webbat-downloads-empty {
+  padding: 10px 4px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-downloads-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  padding: 6px 4px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.webbat-downloads-name {
+  font-size: var(--font-ui-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-downloads-meta {
+  grid-column: 1;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-downloads-row progress {
+  grid-column: 1;
+  width: 100%;
+  height: 4px;
+}
+
+.webbat-downloads-actions {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.webbat-downloads-actions .webbat-icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+/* ------------------------------------------- 0.7.0: PDF fallback and find */
+
+.webbat-pdf-fallback-line {
+  pointer-events: none;
+}
+
+.webbat-pdf-fallback {
+  box-sizing: border-box;
+}
+
+.webbat-pdf-fallback-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.webbat-pdf-fallback-note {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.webbat-pdf-find input {
+  height: 24px;
+}
+
+.webbat-pdf-goto {
+  text-align: center;
+}
+
+/* ---------------------------------------------------- 0.7.0: history view */
+
+.webbat-history-modal {
+  width: min(820px, 94vw);
+}
+
+.webbat-history-search {
+  width: 100%;
+  margin: 6px 0;
+}
+
+.webbat-history-range {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+.webbat-history-date {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.webbat-history-count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-history-empty {
+  color: var(--text-muted);
+  padding: 12px 0;
+}
+
+.webbat-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-history-title {
+  flex: 0 1 auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-history-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-history-day {
+  margin-top: 12px;
+}
+
+.webbat-history-day-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* --------------------------------------------------- 0.7.0: print preview */
+
+.webbat-print-modal {
+  width: min(820px, 94vw);
+}
+
+.webbat-print-paper {
+  background: #fff;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 25%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.webbat-print-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.webbat-print-range-note {
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  min-height: 18px;
+}
+
+.webbat-print-summary {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+/* --------------------------------------------------- 0.7.0: task manager */
+
+.webbat-tasks-modal {
+  width: min(780px, 94vw);
+}
+
+.webbat-tasks-total {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-history-day-label {
+  margin-right: 6px;
+}
+
+.webbat-history-day-count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-downloads-bubble {
+  overflow-x: hidden;
+}
+
+.webbat-downloads-name,
+.webbat-downloads-meta {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The bubble's rows stack: name, size and state, progress, then the buttons.
+   A two-column grid made the text too narrow to read. */
+.webbat-downloads-row {
+  grid-template-columns: 1fr;
+}
+
+.webbat-downloads-name,
+.webbat-downloads-meta,
+.webbat-downloads-row progress {
+  grid-column: 1;
+}
+
+.webbat-downloads-actions {
+  grid-column: 1;
+  grid-row: auto;
+  justify-content: flex-end;
+}
+
+/* The task manager's columns: the page takes the room, the numbers keep theirs,
+   and the two buttons stay inside the modal. */
+.webbat-tasks-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.webbat-tasks-table th,
+.webbat-tasks-table td {
+  padding: 4px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+}
+
+.webbat-tasks-table th:nth-child(1),
+.webbat-tasks-table td:nth-child(1) {
+  width: 42%;
+  white-space: normal;
+}
+
+.webbat-tasks-table th:nth-child(2),
+.webbat-tasks-table td:nth-child(2) {
+  width: 9%;
+}
+
+.webbat-tasks-table th:nth-child(3),
+.webbat-tasks-table td:nth-child(3) {
+  width: 12%;
+}
+
+.webbat-tasks-table th:nth-child(4),
+.webbat-tasks-table td:nth-child(4) {
+  width: 13%;
+}
+
+.webbat-tasks-table th:nth-child(5),
+.webbat-tasks-table td:nth-child(5) {
+  width: 9%;
+}
+
+.webbat-tasks-table th:nth-child(6),
+.webbat-tasks-table td:nth-child(6) {
+  width: 56px;
+  white-space: nowrap;
+}
+
+.webbat-downloads-bubble.is-overlay {
+  z-index: var(--layer-menu, 60);
+}
+
+/* A plain column: name, size and state, progress, then the buttons. Grid
+   placement in a nested box kept making the row's text zero wide. */
+.webbat-downloads-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 4px;
+}
+
+.webbat-downloads-name {
+  font-weight: var(--font-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-downloads-meta {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-downloads-actions {
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+}

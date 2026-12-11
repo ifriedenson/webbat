@@ -1,7 +1,7 @@
 # WebBat and Chrome: what matches, what does not
 
 This page compares the things a person can do in Chrome on the desktop with the things a person can
-do in WebBat 0.5.0. It is a feature comparison, not an engine comparison.
+do in WebBat 0.7.0. It is a feature comparison, not an engine comparison.
 
 Chrome is WebBat's reference. Electron runs Chromium, so the page in the pane is the same engine
 Chrome uses, and where Chrome and another browser disagree about how a feature should work, WebBat
@@ -30,7 +30,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 
 ## The table
 
-| Feature | WebBat 0.5.0 | Plan |
+| Feature | WebBat 0.7.0 | Plan |
 | --- | --- | --- |
 | **Tabs** | | |
 | Open a tab | Yes | Added in 0.3.0 |
@@ -45,7 +45,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Tab groups | Yes, a saved list of URLs | Added in 0.3.1. Chrome's groups are live coloured groups in one strip; a pane has one strip, so a group here is a named list you open |
 | Tab mute | Yes, from the tab menu or the speaker on the tab | Added in 0.4.0 |
 | Tab audio indicator | Yes, a speaker on the tab while it plays sound | Added in 0.4.0 |
-| Tab freezing and sleeping of background tabs | Partial: a tab can be unloaded and reloads when you return | Added in 0.4.0. This is not Chromium's freezing API: the page is destroyed and loaded again, so page state is lost |
+| Tab freezing and sleeping of background tabs | Yes: Chromium's own lifecycle state freezes the page, so its state is kept | Added in 0.7.0. A frozen page keeps its document, scroll position and form values; only its timers stop. When the engine cannot freeze (the frame fallback, or a page whose DevTools channel is taken), the page is unloaded instead and reloads when picked |
 | Sleep background tabs automatically | Yes, after a set number of minutes, off by default | Added in 0.4.0 |
 | Close all other tabs | Yes, from the tab menu | Added in 0.5.0 |
 | Tear a tab out into its own window | No | Cannot: a plugin cannot create a browser window; Obsidian owns the windows |
@@ -67,6 +67,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | A history manager with search | Yes | Added in 0.3.0 |
 | Delete one entry | Yes | Added in 0.3.0 |
 | Clear all history | Yes | Added in 0.3.0 |
+| Clear a range of days | Yes, with a from and a to date | Added in 0.7.0 |
+| A full history view with a search box, a count and a per-row delete | Yes | Added in 0.7.0 |
 | History grouped by day | Yes | Added in 0.3.0 |
 | **Bookmarks** | | |
 | Add and remove a bookmark | Yes | Added in 0.3.0 |
@@ -84,7 +86,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Open a finished file, or show it in its folder | Yes | Added in 0.3.0 |
 | Clear finished downloads from the list | Yes | Added in 0.3.1 |
 | Ask where to save, into a vault folder | Yes, a setting | Added in 0.5.0 |
-| A downloads bubble on the toolbar | Partial: a panel opened from the toolbar | Added in 0.3.0 |
+| A downloads bubble on the toolbar | Yes: the toolbar button opens the pane's downloads window, with pause, resume, cancel and open | Added in 0.7.0. The window takes the room a bubble would cover the page with |
 | Download speed limits | No | Cannot: Electron's download API has no rate limit |
 | **Find on page** | | |
 | Find with a match count | Yes | Added in 0.3.0 |
@@ -92,7 +94,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Highlight matches inside iframes | Yes, same-origin frames | Added in 0.5.0: a cross-origin frame cannot be read from the page |
 | **Print and PDF** | | |
 | Save the page as a PDF into the vault | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
-| A print preview dialog | No | Cannot: a plugin cannot show a native print dialog. The PDF is written straight into the vault |
+| A print preview dialog | Yes: WebBat's own preview in the pane, with page range, paper size, orientation, margins and background | Added in 0.7.0. It shows the visible page fitted into the chosen paper, counts the pages with one print, and writes Chromium's own PDF into the vault |
 | Print to a printer | Yes, Electron's print call opens the system dialog | Added in 0.5.0 |
 | **Translate** | | |
 | Translate a page | No | Cannot: translation needs a service, and WebBat has no server and no AI |
@@ -104,6 +106,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Reader mode** | | |
 | Reader mode | Yes: an article extraction over the page's own DOM, with themes, text size and an automatic mode | Added in 0.3.0; themes and the automatic mode in 0.5.0. Chrome has no reader mode at all; this follows Firefox and Safari |
 | Reader text size and column width | Yes | Added in 0.3.1 |
+| Reader typeface and line height | Yes: serif, sans or monospace, and a line-height slider | Added in 0.7.0 |
 | Reader themes | Yes: light, sepia, grey and dark | Added in 0.5.0 |
 | **Dark mode** | | |
 | Force dark pages | Yes, a colour filter | Added in 0.3.0. Chrome has no built-in dark mode for pages; this is WebBat's own switch |
@@ -121,20 +124,21 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Open DevTools for a tab | Yes, when the setting is on | Added in 0.3.0 |
 | Inspect an element from the page menu | Yes | Added in 0.3.0 |
 | **Task manager** | | |
-| Per-tab process id and memory | Yes | Added in 0.4.0. It reads Electron's own process metrics, so it lists the pane's tabs, not Chrome's full task list |
+| Per-tab process id and memory | Yes | Added in 0.4.0 |
+| Every process, not only tabs | Yes: the browser process, the GPU, utilities and each page's renderer, with CPU, memory and a total | Added in 0.7.0, from Electron's own process metrics |
 | End a tab's process from the list | Yes, with a confirmation | Added in 0.5.0: it crashes only that page's renderer, and the tab offers a reload |
 | **Extensions** | | |
 | Install an extension from the Web Store | No | Cannot: Chromium's extension APIs are not exposed to a plugin renderer |
 | **Profiles** | | |
 | Separate cookie and storage jars | Yes, one partition per profile | Added in 0.6.0 |
-| Several profiles with their own data | Yes, with a picker in the toolbar and a new-profile button | Added in 0.6.0: cookies, site storage and history are per profile; the vault's bookmarks and settings stay shared |
+| Several profiles with their own data | Yes, with a picker in the toolbar and a new-profile button | Added in 0.6.0. Each profile has its own cookies, site storage, history, bookmarks and browser settings (home page, search engine, site rules, site search templates, reader settings, download folder). The vault's notes and clips stay shared, because they are the vault's |
 | **Incognito** | | |
-| A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition and is never written to history |
+| A session that keeps no history and no cookies | Yes: a private tab on a throwaway partition | Added in 0.3.0. Its cookies are gone when it closes, it is never written to history, and a saved login is not filled into it. The separate window is the row below |
 | A separate incognito window | No | Cannot: a plugin cannot open a browser window of its own |
 | **Sync** | | |
 | Sync history, bookmarks and tabs through an account | No | Cannot: there is no account and no sync server, by design. The vault is the only carrier |
 | **Autofill and passwords** | | |
-| Remember a login for a site | Partial: plain text in the vault's plugin data | Added in 0.3.0. Off by default, never sent anywhere, no master password |
+| Remember a login for a site | Yes: encrypted with the operating system's keychain (Electron safeStorage) | Added in 0.3.0, encrypted in 0.7.0. Off by default, never sent anywhere. When no keychain is available nothing is written, and a plain-text row from 0.6.0 is encrypted on the next start |
 | Fill the username and password | Yes, on a site with a saved login | Added in 0.3.0 |
 | A password manager with a list and delete | Yes, in settings | Added in 0.3.0 |
 | Credit-card autofill | No | Cannot: that needs encrypted storage, and a plugin renderer has no keychain access |
@@ -143,8 +147,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Cast** | | |
 | Cast a tab to a TV or a speaker | No | Cannot: Electron does not expose the Cast API |
 | **PDF viewing** | | |
-| View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
-| The viewer's zoom, page and rotate controls | Yes, Chromium's | Added in 0.3.0 |
+| View a PDF in the tab | Yes, WebBat's own viewer | Added in 0.3.0; drawn with pdf.js since 0.6.0 |
+| The viewer's zoom, page and rotate controls | Yes: zoom, fit width, a page box and find in the document | Added in 0.3.0; the page box and find in 0.7.0 |
+| A page that pdf.js cannot draw | Yes: it falls back to the page's text, with one line saying why | Added in 0.7.0. A missing CJK font pack or a JPEG-2000 image no longer leaves a blank sheet |
 | Annotate a PDF | Yes: highlight, note and freehand, kept in a sidecar file beside the PDF | Added in 0.6.0 |
 | Fill a PDF form | Yes: text fields, checkboxes and lists; the values are kept beside the file | Added in 0.6.0, in WebBat's own viewer (pdf.js). The PDF itself is not rewritten |
 | **Screenshots and capture** | | |
@@ -155,10 +160,10 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Out of reach** | | |
 | The Chrome Web Store | No | Cannot: no extension APIs in a plugin renderer |
 | Chrome sync and a Google account | No | Cannot: no account, no server, by design |
-| Chrome profiles | Partial: named profiles in the pane, sharing the vault's bookmarks | Added in 0.6.0 |
+| Chrome profiles | Yes: named profiles, each with its own cookies, storage, history, bookmarks and browser settings | Added in 0.6.0; bookmarks and settings in 0.7.0. Notes and clips stay the vault's, because they are the vault's |
 | Cast | No | Cannot: no Cast API in Electron |
 | Translate | No | Cannot: needs a service |
-| Safe Browsing updates | Partial: whatever Chromium in Electron ships with | Cannot: the plugin cannot update the engine's lists |
+| Safe Browsing updates | No: whatever Chromium in Electron ships with | Cannot: the plugin cannot update the engine's lists |
 | Chrome's own update channel | No | Cannot: Obsidian ships Electron, and the plugin cannot replace it |
 | Installed web apps (PWA) | No | Cannot: a plugin cannot install an app or a dock icon |
 | Picture in Picture | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
@@ -166,7 +171,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | "Send to your devices" | No | Cannot: no account and no sync |
 | **Mobile** | | |
 | The browser pane on a phone | No | Cannot: mobile Obsidian has no Electron, so there is no Chromium view to put in a pane |
-| History, bookmarks, reading list and tab groups on a phone | Partial: they live in the vault's plugin data and travel with the vault | Cannot: there is no pane on the phone to open them in. The data is there; the browser is not |
+| History, bookmarks, reading list and tab groups on a phone | No | Cannot: there is no pane on the phone to open them in. The data travels with the vault; the browser is not there |
 
 ## The three browsers, side by side
 
@@ -177,7 +182,7 @@ where they differ, and what WebBat does about it.
 | --- | --- | --- | --- | --- |
 | Tab search | Yes | Yes | Yes | Yes, a filter in the tab overview |
 | Tab mute and audio indicator | Yes | Yes | Yes | Yes |
-| Sleeping or unloading background tabs | Yes, automatic | Yes, automatic | Yes, automatic | Partial: manual, or automatic after a set time, off by default |
+| Sleeping or unloading background tabs | Yes, automatic | Yes, automatic | Yes, automatic | Yes: manual from the tab menu, or automatic after a set time (off by default). The page is frozen, so its state is kept |
 | Tab groups | Live coloured groups | Containers and groups | Named groups you switch to | A saved list of URLs, opened in place of the unpinned tabs |
 | Reading list | No | No | Yes | Yes, a list of URLs |
 | Reader mode | No | Yes | Yes | Yes: an article extraction, with themes, text size and an automatic mode |
@@ -187,7 +192,7 @@ where they differ, and what WebBat does about it.
 | Bookmark manager with folders | Yes | Yes | Yes | Yes |
 | Extensions | Yes | Yes | Yes | Cannot: no extension APIs |
 | Profiles | Yes | Yes | No | Cannot: the vault is the profile |
-| Incognito or private window | Yes | Yes | Yes | Partial: a private tab |
+| Incognito or private window | Yes | Yes | Yes | A private tab: the session is private, the window is not. A plugin cannot open a window |
 | Sync through an account | Yes | Yes | Yes | Cannot: no account, no server |
 | Cast | Yes | No | No | Cannot: no Cast API |
 
@@ -203,6 +208,41 @@ one that is playing, put the rest to sleep, find a word, read an article, save a
 download a file, and get the text into a note.
 
 It does not try to be a second Chrome install. There are no extensions, no sync, no account, no
-profiles, no Cast and no Translate. The rest of the plugin's limits are in the README, and the things
-a page can still do to you are described there too. WebBat can sandbox a page; it cannot make an
-untrusted page safe to visit.
+Cast and no Translate. Profiles are real, but they live in the vault rather than in a Google account.
+The rest of the plugin's limits are in the README, and the things a page can still do to you are
+described there too. WebBat can sandbox a page; it cannot make an untrusted page safe to visit.
+
+## Rows from the Firefox and Safari pages
+
+These are features those two browsers have and Chrome does not, or has in another form. They are
+listed here so the three pages cover the same ground. "Cannot" always means a limit of a plugin in
+Obsidian's window, and the reason is on the same line.
+
+| Feature | Firefox | Safari | WebBat 0.7.0 | Why |
+| --- | --- | --- | --- | --- |
+| Reading list | No | Yes | Yes, a list of URLs with an unread count | Added in 0.3.1. An entry is a link, not an offline copy |
+| Tab overview: a grid of open tabs | No | Yes | Yes, with a filter | Added in 0.3.1 |
+| Reader mode | Yes | Yes | Yes: article extraction, themes, typeface, size, width and line height | Added in 0.3.0; the rest in 0.5.0 and 0.7.0 |
+| Container tabs | Yes | No | No | Cannot: containers are a Firefox feature, and Chromium has nothing to map them onto. A profile is the nearest thing, and it is a separate session |
+| Proxy and DNS-over-HTTPS settings | Yes | No | No | Cannot: network policy belongs to the host application, and a plugin renderer cannot set it |
+| Total Cookie Protection | Yes | No | No | Cannot: Chromium's cookie partitioning is not exposed to a plugin renderer |
+| Content blockers | No | Yes | No | Cannot: a content blocker is an extension, and Chromium's extension APIs are not exposed to a plugin renderer |
+| The system share sheet | No | Yes | No | Cannot: a plugin renderer cannot present the system share sheet. Copy as Markdown and send to a note cover the vault side |
+| iCloud tabs and iCloud sync | No | Yes | No | Cannot: there is no account and no sync server, by design |
+| Handoff and Continuity | No | Yes | No | Cannot: operating-system features with no plugin API |
+| Apple Pay | No | Yes | No | Cannot: it needs Safari's payment sheet and a merchant session |
+| Passkeys | No | Yes | No | Cannot: Electron does not expose the platform authenticator to a plugin's session |
+| Hide IP address and Private Relay | No | Yes | No | Cannot: network policy in the host app |
+| Web apps and Add to Dock | No | Yes | No | Cannot: a plugin cannot install an app or a dock icon |
+| Picture in Picture | No | Yes | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
+| Lock private tabs with Touch ID | No | Yes | No | Cannot: the pane has no access to the platform authenticator |
+| Strong password suggestions | No | Yes | No | Cannot: the suggestion comes from the keychain, and WebBat has no password generator of its own |
+| Verification codes from Messages | No | Yes | No | Cannot: no access to the operating system's messages |
+| Open a PDF in Preview or Books | No | Yes | No | Cannot: the pane can hand a URL to the default browser, not to a chosen app |
+| Listen to the page | No | Yes | Yes, with a stop button | Added in 0.5.0 |
+| Full screen | Yes | Yes | Yes, the page fills the Obsidian window | Added in 0.3.0 |
+| Save a complete page | Yes | Yes | Yes, as one HTML file in the vault | Added in 0.5.0 |
+| View source | Yes | Yes | Yes, in a modal | Added in 0.3.0 |
+| Per-site settings: images, scripts, cookies, autoplay, dark, zoom | Yes | Yes | Yes | Added in 0.3.0 and 0.3.1 |
+| Keyword search in the address bar | Yes | Yes | Yes: a site chip, then the words | Added in 0.6.0 |
+| A process list for the whole browser | Yes, `about:processes` | No | Yes, the task manager | Added in 0.7.0 |

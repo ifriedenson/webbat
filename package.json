@@ -1,6 +1,6 @@
 {
   "name": "webbat",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A real Chromium browser in a pane beside your notes: pinnable tabs, profiles, site search with templates, text and pinch zoom, history, bookmark folders, an internal PDF viewer with forms and marks, night and reader mode, downloads, logins, printing and clipping pages into Markdown notes.",
   "main": "main.js",
   "private": true,

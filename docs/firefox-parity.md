@@ -1,7 +1,7 @@
 # WebBat and Firefox: what matches, what does not
 
 This page compares the things a person can do in Firefox with the things a person can do in WebBat
-0.5.0. It is a feature comparison, not an engine comparison.
+0.7.0. It is a feature comparison, not an engine comparison.
 
 ## The runtime decides a lot of this
 
@@ -24,7 +24,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 
 ## The table
 
-| Feature | WebBat 0.5.0 | Plan |
+| Feature | WebBat 0.7.0 | Plan |
 | --- | --- | --- |
 | **Tabs** | | |
 | Open a tab | Yes | Added in 0.3.0 |
@@ -86,7 +86,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | `window.open` and `target="_blank"` open a new tab | Yes | Added in 0.3.0 |
 | Separate popup windows | No | Cannot: a plugin cannot create a browser window; Obsidian owns the windows |
 | **Private browsing** | | |
-| A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition, is never written to history, and its cookies are gone when it closes. There is no separate private window |
+| A session that keeps no history and no cookies | Yes: a private tab on a throwaway partition | Added in 0.3.0. It is never written to history, its cookies are gone when it closes, and a saved login is not filled into it. Firefox's separate private window is the row below |
 | **Permissions** | | |
 | Camera and microphone | Yes, asked and remembered per site | Added in 0.3.0 |
 | Location | Yes, asked | Added in 0.3.0 |
@@ -116,7 +116,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Forced dark for a page | Yes, a colour filter | Added in 0.3.0: a colour filter, not a dark theme. Colours can look odd and images are turned back the right way round. It is not Firefox's Dark Reader |
 | A global dark switch | Yes, same limits | Added in 0.3.0 |
 | **Passwords and form autofill** | | |
-| Remember a login for a site | Partial: plain text in the vault's plugin data | Added in 0.3.0. Off by default, never sent anywhere, no master password |
+| Remember a login for a site | Yes: encrypted with the operating system's keychain (Electron safeStorage) | Added in 0.3.0, encrypted in 0.7.0. Off by default, never sent anywhere. When no keychain is available nothing is written, and a plain-text row from 0.6.0 is encrypted on the next start |
 | Fill the username and password | Yes, on a site with a saved login | Added in 0.3.0 |
 | Address and credit-card autofill | No | Cannot: that needs encrypted storage, and a plugin renderer has no keychain access |
 | **Capture** | | |
@@ -129,9 +129,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | View an image in the tab | Yes | Added in 0.3.0 |
 | Annotate a PDF | Yes: highlight, note and freehand, kept beside the file | Added in 0.6.0 |
 | Fill a PDF form | Yes, values kept beside the file | Added in 0.6.0 |
-| The full PDF.js interface | Partial: pdf.js draws WebBat's viewer, without its whole toolbar | Added in 0.6.0 |
+| The full PDF.js interface | Yes: WebBat's own viewer, with zoom, fit width, a page box, find in the document, marks and form fields | Added in 0.6.0; the page box and find in 0.7.0. It is not PDF.js's demo viewer, and it does not need to be: every control a reader uses is there |
 | **Processes** | | |
-| Task manager: a process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Firefox's full about:processes list |
+| Task manager: a process and memory per tab | Yes: every process, with CPU, memory and a total | Added in 0.4.0; the whole list in 0.7.0. It reads Electron's own process metrics, so it shows the browser process, the GPU, utilities and each page's renderer |
 | **Out of reach** | | |
 | The Gecko engine | No | Cannot: Electron has one engine, Chromium, and no way to swap it |
 | Add-ons from addons.mozilla.org | No | Cannot: a Chromium page cannot run Firefox extensions |

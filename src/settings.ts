@@ -13,7 +13,15 @@ import {
 } from "./constants";
 import { describeRules, hostsWithRules } from "./core/siteSettings";
 import { SEARCH_ENGINES } from "./core/searchEngines";
-import { READER_THEMES, readerTheme, type ReaderThemeName } from "./core/readerTheme";
+import {
+  READER_FONTS,
+  READER_THEMES,
+  isReaderFont,
+  readerTheme,
+  type ReaderFontName,
+  type ReaderThemeName,
+} from "./core/readerTheme";
+import { DEFAULT_PRINT_OPTIONS, type PrintOptions } from "./core/printOptions";
 import { hasSiteStyle, type SiteStyle } from "./core/siteStyle";
 import { originLabel } from "./core/logins";
 import { unreadCount, type ReadingListEntry } from "./core/readingList";
@@ -66,6 +74,12 @@ export interface WebBatSettings {
   sleepMinutes: number;
   /** Reader mode theme: light, sepia, grey or dark. */
   readerTheme: ReaderThemeName;
+  /** Reader mode face: serif, sans or mono. */
+  readerFont: ReaderFontName;
+  /** Reader mode line height, 1.2 to 2.2. */
+  readerLineHeight: number;
+  /** The last print preview choices, restored for the next print. */
+  printOptions: PrintOptions;
   /** Turn reader mode on by itself when a page looks like an article. */
   autoReader: boolean;
   /** Ask before a popup opens a tab. Off by default: a tab is the safe default. */
@@ -125,6 +139,9 @@ export const DEFAULT_SETTINGS: WebBatSettings = {
   readerWidth: 672,
   sleepMinutes: 0,
   readerTheme: "light",
+  readerFont: "serif",
+  readerLineHeight: 1.7,
+  printOptions: DEFAULT_PRINT_OPTIONS,
   autoReader: false,
   askPopups: false,
   downloadFolder: DEFAULT_DOWNLOAD_FOLDER,
@@ -241,7 +258,7 @@ export class WebBatSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Profiles`).setHeading();
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "A profile keeps its own cookies, site storage and history. Switching closes the pane's tabs and starts the chosen profile; private tabs are never part of a profile.",
+      text: "A profile keeps its own cookies, site storage, history, bookmarks and browser settings. Switching closes the pane's tabs and starts the chosen profile; private tabs are never part of a profile.",
     });
     for (const profile of this.plugin.settings.profiles) {
       const row = new Setting(containerEl)
@@ -495,6 +512,29 @@ export class WebBatSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
+    new Setting(containerEl)
+      .setName("Reader typeface")
+      .setDesc("The face reader mode uses: a serif for long text, a sans for screens, or a monospace.")
+      .addDropdown((dropdown) => {
+        for (const name of Object.keys(READER_FONTS)) dropdown.addOption(name, name);
+        dropdown.setValue(this.plugin.settings.readerFont).onChange(async (value) => {
+          this.plugin.settings.readerFont = (isReaderFont(value) ? value : "serif") as ReaderFontName;
+          await this.plugin.saveSettings();
+        });
+      });
+    new Setting(containerEl)
+      .setName("Reader line height")
+      .setDesc("Space between the lines of reader text. 1.7 is the default.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(12, 22, 1)
+          .setValue(Math.round(this.plugin.settings.readerLineHeight * 10))
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.readerLineHeight = value / 10;
+            await this.plugin.saveSettings();
+          }),
+      );
     new Setting(containerEl)
       .setName("Reader mode for every article automatically")
       .setDesc("After a page loads, turn reader mode on when the page has an article element and enough text.")

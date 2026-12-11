@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.0
+
+Every row the parity pages still marked "partial" now works fully, and the Firefox and Safari rows
+WebBat did not have are on the Chrome page as a cross-browser section. The comparisons are in
+[docs/chrome-parity.md](docs/chrome-parity.md), [docs/firefox-parity.md](docs/firefox-parity.md) and
+[docs/safari-parity.md](docs/safari-parity.md); they agree again. The release notes are
+[docs/release-notes/0.7.0.md](docs/release-notes/0.7.0.md).
+
+### Added
+
+- A print preview in the pane: the visible page fitted into the chosen paper, with page range, paper
+  size, orientation, margins, scale and background graphics. The page count comes from one print, and
+  the PDF is written into the vault.
+- A downloads window from the toolbar button: the live list with pause, resume, cancel and open. The
+  list survives a restart.
+- A full history view: a search box, a from and a to date, a live count, a per-row delete, clear a
+  range of days, and clear all.
+- Profiles now own their bookmarks and their browser settings, not only their cookies and history.
+- Remembered logins are encrypted with the operating system's keychain (Electron safeStorage).
+  Nothing is written when no keychain is available, and a plain-text row from 0.6.0 is encrypted on
+  the next start.
+- Reader typeface (serif, sans or monospace) and a line-height slider.
+- A PDF page that pdf.js cannot draw falls back to the page's own text, with one line above it that
+  says why. A page is never left blank.
+- A page box and find in the document in the PDF viewer, with a match count.
+- The task manager lists every process: the browser process, the GPU, utilities and each page's
+  renderer, with CPU, memory and a total.
+
+### Changed
+
+- Sleeping a tab now freezes it with Chromium's own lifecycle state, so its document, scroll position
+  and form values are kept. When the engine cannot freeze, the page is unloaded as before.
+- The parity pages say Yes, Partial or Cannot, and every Cannot row carries its reason on the same
+  line.
+
 ## 0.6.0
 
 Four rows the parity pages still marked "cannot", and the visual standard they are proved against.

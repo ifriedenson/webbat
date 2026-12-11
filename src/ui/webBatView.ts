@@ -58,6 +58,8 @@ import {
 } from "../core/suggest";
 import { addToReadingList, inReadingList, removeFromReadingList } from "../core/readingList";
 import { findTabGroup } from "../core/tabGroups";
+import { PrintPreviewModal } from "./printPreview";
+import { countPdfPages, normalizePrintOptions, type PrintOptions } from "../core/printOptions";
 import { buildStartPage } from "../core/startPage";
 import { BookmarkModal } from "./bookmarkModal";
 import { HistoryModal } from "./historyModal";
@@ -69,7 +71,7 @@ import { ShortcutsModal } from "./shortcutsModal";
 import { TaskManagerModal, type TaskRow } from "./taskManagerModal";
 import { BookmarksModal } from "./bookmarksModal";
 import { sleepCandidates } from "../core/sleep";
-import { readerTheme } from "../core/readerTheme";
+import { readerFontFamily, readerTheme } from "../core/readerTheme";
 import { siteStyleCss } from "../core/siteStyle";
 import { mergeBookmarks, parseBookmarksHtml } from "../core/importBookmarks";
 import { AskModal } from "./askModal";
@@ -102,6 +104,8 @@ interface Tab {
   muted: boolean;
   /** The page was unloaded to save memory; it reloads when the tab is picked. */
   sleeping: boolean;
+  /** True when the page was frozen rather than unloaded: its state is kept. */
+  frozen?: boolean;
   /** The page's own media is playing, as the engine last reported it. */
   mediaPlaying: boolean;
   /** The pane is reading the page aloud. */
@@ -389,6 +393,7 @@ export class WebBatView extends ItemView {
     this.iconButton(this.toolbarEl, "layout-grid", "Tab overview", () => this.showTabOverview());
     this.iconButton(this.toolbarEl, "search", "Find in page", () => this.openFind());
     this.iconButton(this.toolbarEl, "scissors", "Clip this page", (event) => this.showClipMenu(event));
+    this.iconButton(this.toolbarEl, "download", "Downloads", () => this.showDownloads());
     this.iconButton(this.toolbarEl, "more-horizontal", "More", (event) => this.showMoreMenu(event));
 
     this.bookmarksBarEl = root.createDiv({ cls: "webbat-bookmarksbar is-hidden" });
@@ -1775,13 +1780,15 @@ export class WebBatView extends ItemView {
     host.reader(this.readerOptions());
   }
 
-  /** Text size, column width and the theme's three colours. */
+  /** Text size, column width, face, line height and the theme's colours. */
   private readerOptions(): {
     fontSize: number;
     width: number;
     background: string;
     color: string;
     link: string;
+    fontFamily: string;
+    lineHeight: number;
   } {
     const theme = readerTheme(this.plugin.settings.readerTheme);
     return {
@@ -1790,6 +1797,8 @@ export class WebBatView extends ItemView {
       background: theme.background,
       color: theme.color,
       link: theme.link,
+      fontFamily: readerFontFamily(this.plugin.settings.readerFont),
+      lineHeight: this.plugin.settings.readerLineHeight,
     };
   }
 
@@ -1871,31 +1880,57 @@ export class WebBatView extends ItemView {
   }
 
   /**
-   * Unload a background tab and keep its place in the strip.
+   * Put a background tab to sleep and keep its place in the strip.
    *
-   * Chromium's own freezing API is not exposed to a plugin, so this is the
-   * honest version: the page is destroyed, the tab keeps its address, and the
-   * page loads again when the tab is picked. A private tab is never kept.
+   * Chromium's own lifecycle state is used first: a frozen page keeps its
+   * document, its scroll position and its form values, and only its timers
+   * stop, which is what a browser does with a sleeping tab. When the engine
+   * cannot freeze (the frame fallback, or a page whose DevTools channel is
+   * taken), the page is unloaded instead and reloads when the tab is picked.
    */
-  sleepTab(id: string): void {
+  async sleepTab(id: string): Promise<void> {
     const tab = this.tabs.find((item) => item.id === id);
     if (!tab || tab.sleeping || tab.id === this.activeId) return;
     const host = this.hosts.get(id);
+    if (host && !tab.private) {
+      const frozen = await host.freeze();
+      if (frozen) {
+        host.setBounds(null);
+        tab.sleeping = true;
+        tab.frozen = true;
+        tab.audible = false;
+        tab.loading = false;
+        this.renderTabs();
+        this.queueSync();
+        return;
+      }
+    }
     host?.destroy();
     this.hosts.delete(id);
     this.lastFilled.delete(id);
     this.lastRecordedUrl.delete(id);
     tab.sleeping = true;
+    tab.frozen = false;
     tab.audible = false;
     tab.loading = false;
     this.renderTabs();
     this.queueSync();
   }
 
-  /** Bring a sleeping tab back: a fresh page host, then the same address. */
+  /** Bring a sleeping tab back: thaw a frozen page, or load the address again. */
   private wakeTab(tab: Tab): void {
     const engine = this.plugin.engine;
-    if (!engine || this.hosts.has(tab.id)) return;
+    if (!engine) return;
+    const frozenHost = this.hosts.get(tab.id);
+    if (frozenHost && tab.frozen) {
+      tab.frozen = false;
+      tab.sleeping = false;
+      void frozenHost.thaw();
+      this.renderTabs();
+      this.queueSync();
+      return;
+    }
+    if (this.hosts.has(tab.id)) return;
     const rules = this.plugin.rulesForUrl(tab.url);
     const host = engine.createHost(tab.id, {
       ...this.plugin.hostOptions(tab.private),
@@ -1921,15 +1956,60 @@ export class WebBatView extends ItemView {
     for (const id of ids) this.sleepTab(id);
   }
 
+  /**
+   * The print preview: the page, the paper, the range, then a PDF in the vault.
+   *
+   * Chrome shows a preview before it prints; a pane cannot show the system
+   * dialog, so it shows its own. The image is the visible page fitted into the
+   * chosen paper; the PDF that Save writes is Chromium's own print of the live
+   * page, and the modal says so.
+   */
+  async showPrintPreview(): Promise<void> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    const preview = (await host.capture()) ?? "";
+    // One print of the page tells the preview how many pages it has, so a
+    // range like "2-3" can be checked before the real print.
+    const probe = await host.printToPDF({});
+    const pageCount = countPdfPages(probe) || 1;
+    new PrintPreviewModal(this.app, {
+      title: tab.title || prettyUrl(tab.url),
+      previewPng: preview,
+      pageCount,
+      initial: this.plugin.settings.printOptions,
+      onSave: (options) => {
+        this.plugin.settings.printOptions = options;
+        void this.plugin.saveSettings();
+        void this.savePdf(options);
+      },
+    }).open();
+  }
+
   /** Chromium's print-to-PDF, written into the vault as a real PDF. */
-  async savePdf(): Promise<string | null> {
+  async savePdf(options?: PrintOptions): Promise<string | null> {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
       new Notice(`${PLUGIN_NAME}: open a page first.`);
       return null;
     }
-    const data = await host.printToPDF();
+    const chosen = options ? normalizePrintOptions(options) : null;
+    const data = await host.printToPDF(
+      chosen
+        ? {
+            pageRanges: chosen.pageRanges,
+            pageSize: chosen.paper,
+            landscape: chosen.orientation === "landscape",
+            margins: chosen.margins,
+            scale: chosen.scale,
+            printBackground: chosen.background,
+          }
+        : undefined,
+    );
     if (!data) {
       new Notice(`${PLUGIN_NAME}: this engine could not print the page.`);
       return null;
@@ -2458,7 +2538,7 @@ export class WebBatView extends ItemView {
         // put back after every load rather than once per tab.
         this.hosts.get(tab.id)?.setTextZoom(clampTextZoom(this.plugin.settings.textZoom));
         this.recordHistory(tab);
-        this.fillSavedLogin(tab);
+        void this.fillSavedLogin(tab);
         // An injected stylesheet lives with the page, so it is put back after
         // every load rather than once per tab.
         this.applySiteStyle(tab);
@@ -2591,7 +2671,7 @@ export class WebBatView extends ItemView {
   }
 
   /** Put a remembered login into the page's form, once per page load. */
-  private fillSavedLogin(tab: Tab): void {
+  private async fillSavedLogin(tab: Tab): Promise<void> {
     if (tab.private) return;
     const login = this.plugin.loginFor(tab.url);
     const host = this.hosts.get(tab.id);
@@ -2599,7 +2679,11 @@ export class WebBatView extends ItemView {
     const key = `${tab.id}:${tab.url}`;
     if (this.lastFilled.get(tab.id) === key) return;
     this.lastFilled.set(tab.id, key);
-    host.fillLogin(login.username, login.password);
+    // The password is decrypted only when it is about to be typed, so it is
+    // never held in the data file in the clear.
+    const password = await this.plugin.loginPassword(login);
+    if (!password) return;
+    host.fillLogin(login.username, password);
   }
 
   private recordHistory(tab: Tab): void {

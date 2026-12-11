@@ -18,6 +18,7 @@ import {
   type HighlightAnnotation,
   type NoteAnnotation,
 } from "../core/pdfAnnotations";
+import { fallbackLine, isBlankSample, noTextLine, shortReason } from "../core/pdfFallback";
 import {
   acceptsValue,
   addMark,
@@ -108,6 +109,12 @@ interface PageView {
   markers: HTMLDivElement;
   renderedScale: number;
   task: PdfRenderTask | null;
+  /** True while the reader is looking at the page's text instead of its drawing. */
+  textView?: boolean;
+  /** The text view shown when the page could not be drawn. */
+  fallback?: HTMLElement;
+  /** The one line above it that says why. */
+  fallbackLine?: HTMLElement;
 }
 
 interface SelectedBox {
@@ -143,6 +150,11 @@ export class PdfViewerModal extends Modal {
   private pages: PageView[] = [];
   private sidecar: PdfSidecar;
   private scale = 1;
+  /** Find in the document: the word, its matches and the one on screen. */
+  private findText = "";
+  private findMatches: Array<{ page: number; index: number }> = [];
+  private findIndex = 0;
+  private findCountEl: HTMLElement | null = null;
   private tool: Tool = "select";
   private observer: IntersectionObserver | null = null;
   private saveTimer: number | null = null;
@@ -245,6 +257,79 @@ export class PdfViewerModal extends Modal {
     const fit = header.createEl("button", { text: "Fit width", attr: { type: "button" } });
     fit.addClass("webbat-pdf-fit");
     fit.addEventListener("click", () => this.fitWidth());
+
+    // A page box, as every PDF viewer has: type a number, press Enter.
+    const goto = header.createEl("input", {
+      type: "number",
+      attr: { min: "1", "aria-label": "Page number", title: "Go to page" },
+    });
+    goto.addClass("webbat-pdf-goto");
+    goto.style.cssText = "width:54px;height:24px;font-size:12px;";
+    goto.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      this.goToPage(Number(goto.value));
+    });
+  }
+
+  /** The page at the top of the scroller: the one the reader is looking at. */
+  private visiblePage(): PageView | null {
+    if (this.pages.length === 0) return null;
+    const scroller = this.scrollerEl;
+    if (!scroller) return this.pages[0];
+    let best = this.pages[0];
+    for (const view of this.pages) {
+      if (this.pageTop(view) <= scroller.scrollTop + 40) best = view;
+    }
+    return best;
+  }
+
+  /** Show the visible page as text, or put its drawing back. */
+  async toggleTextView(): Promise<void> {
+    // A click that lands while the pages are still being built waits for the
+    // first one instead of doing nothing.
+    for (let wait = 0; wait < 40 && this.pages.length === 0 && !this.closed; wait += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
+    const view = this.visiblePage();
+    this.contentEl.dataset.textViewClicks = String(Number(this.contentEl.dataset.textViewClicks || "0") + 1);
+    if (!view) return;
+    // The flag, not the box, says which way the next click goes: a page that
+    // failed on its own also has a box, and the first click must still show the
+    // text rather than take it away.
+    if (view.textView) {
+      view.fallback?.remove();
+      view.fallback = undefined;
+      view.fallbackLine?.remove();
+      view.fallbackLine = undefined;
+      view.textView = false;
+      view.renderedScale = 0;
+      await this.renderPage(view);
+      return;
+    }
+    view.textView = true;
+    // The box is rebuilt, so the line above it gives this reason and not the one
+    // from a render that failed before.
+    view.fallback?.remove();
+    view.fallback = undefined;
+    view.fallbackLine?.remove();
+    view.fallbackLine = undefined;
+    await this.showFallback(
+      view,
+      view.page.getViewport({ scale: this.scale }),
+      "you asked for the text view",
+    );
+  }
+
+  /** Scroll to a page by its number, clamped to the document. */
+  goToPage(number: number): void {
+    const total = this.pages.length;
+    if (!Number.isFinite(number) || total === 0) return;
+    const wanted = Math.min(total, Math.max(1, Math.round(number)));
+    const view = this.pages.find((item) => item.number === wanted);
+    if (!view || !this.scrollerEl) return;
+    this.scrollerEl.scrollTop = this.pageTop(view);
+    void this.renderPage(view);
   }
 
   private buildTools(): void {
@@ -271,10 +356,90 @@ export class PdfViewerModal extends Modal {
     clear.addClass("webbat-pdf-clear");
     clear.addEventListener("click", () => void this.clearCurrentPage());
 
+    // The text view, for a page that draws badly or not at all. It is the same
+    // view the fallback uses, so a reader can reach it on purpose.
+    const textView = bar.createEl("button", { text: "Text view", attr: { type: "button" } });
+    textView.addClass("webbat-pdf-textview");
+    textView.addEventListener("click", () => void this.toggleTextView());
+
+    // Find in the document: every page's text is searched, and the count says
+    // which match is on screen.
+    const findShell = bar.createDiv({ cls: "webbat-pdf-find" });
+    findShell.style.cssText = "display:flex;align-items:center;gap:4px;margin-left:8px;";
+    const findInput = findShell.createEl("input", {
+      type: "search",
+      attr: { placeholder: "Find in PDF", "aria-label": "Find in PDF" },
+    });
+    findInput.addClass("webbat-pdf-find-input");
+    findInput.style.cssText = "width:130px;height:24px;font-size:12px;";
+    const findCount = findShell.createSpan({ cls: "webbat-pdf-find-count", text: "0 / 0" });
+    findCount.style.cssText = "font-size:11px;color:var(--text-muted);min-width:44px;text-align:center;";
+    this.findCountEl = findCount;
+    findInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      void this.runPdfFind(findInput.value, !event.shiftKey);
+    });
+    const step = (forward: boolean): void => {
+      void this.runPdfFind(findInput.value, forward);
+    };
+    const prev = findShell.createEl("button", { attr: { type: "button", "aria-label": "Previous match" } });
+    prev.addClass("webbat-pdf-find-prev");
+    setIcon(prev, "chevron-up");
+    prev.addEventListener("click", () => step(false));
+    const next = findShell.createEl("button", { attr: { type: "button", "aria-label": "Next match" } });
+    next.addClass("webbat-pdf-find-next");
+    setIcon(next, "chevron-down");
+    next.addEventListener("click", () => step(true));
+
     const status = bar.createDiv({ cls: "webbat-pdf-status" });
     status.setText("Select text, then press Highlight.");
     status.style.cssText = "margin-left:auto;font-size:11px;color:var(--text-muted);";
     this.statusEl = status;
+  }
+
+  /**
+   * Find a word in every page's text.
+   *
+   * The first call for a word collects the matches; later calls step through
+   * them, wrapping at the ends. The page that holds the match is scrolled to.
+   */
+  async runPdfFind(text: string, forward = true): Promise<void> {
+    const query = String(text ?? "").trim().toLowerCase();
+    if (!query) {
+      this.findMatches = [];
+      this.findText = "";
+      this.findIndex = 0;
+      this.updateFindCount();
+      return;
+    }
+    if (query !== this.findText) {
+      this.findText = query;
+      this.findMatches = [];
+      for (const view of this.pages) {
+        const body = (await this.pageText(view)).toLowerCase();
+        let at = body.indexOf(query);
+        while (at >= 0) {
+          this.findMatches.push({ page: view.number, index: at });
+          at = body.indexOf(query, at + query.length);
+        }
+      }
+      this.findIndex = 0;
+    } else if (this.findMatches.length > 0) {
+      const size = this.findMatches.length;
+      this.findIndex = (this.findIndex + (forward ? 1 : -1) + size) % size;
+    }
+    this.updateFindCount();
+    const hit = this.findMatches[this.findIndex];
+    if (!hit) return;
+    const view = this.pages.find((item) => item.number === hit.page);
+    if (view && this.scrollerEl) this.scrollerEl.scrollTop = this.pageTop(view);
+  }
+
+  private updateFindCount(): void {
+    if (!this.findCountEl) return;
+    const total = this.findMatches.length;
+    this.findCountEl.setText(total === 0 ? "0 / 0" : `${this.findIndex + 1} / ${total}`);
   }
 
   /** The tool the next click on the page uses. Exposed for checks. */
@@ -466,7 +631,10 @@ export class PdfViewerModal extends Modal {
   }
 
   private async renderPage(view: PageView): Promise<void> {
-    if (!view || this.closed || Math.abs(view.renderedScale - this.scale) < 0.001) return;
+    // A page that the reader asked to show as text stays as text: a later
+    // scroll or zoom must not paint the drawing back over it.
+    if (!view || this.closed || view.textView) return;
+    if (Math.abs(view.renderedScale - this.scale) < 0.001) return;
     if (view.task) {
       try {
         view.task.cancel();
@@ -487,22 +655,103 @@ export class PdfViewerModal extends Modal {
     view.overlay.height = view.canvas.height;
     const context = view.canvas.getContext("2d");
     if (!context) return;
+    // A new zoom is a new attempt: the old text view goes away first.
+    view.fallback?.remove();
+    view.fallback = undefined;
+    view.fallbackLine?.remove();
+    view.fallbackLine = undefined;
     try {
       view.task = view.page.render({ canvasContext: context, viewport: pixels });
       await view.task.promise;
       view.renderedScale = scale;
     } catch (error) {
       // Rendering is cancelled whenever the zoom changes; that is not a fault.
-      if (!/RenderingCancelled/i.test(String((error as Error)?.message || error))) {
-        console.warn("WebBat: a PDF page did not render", error);
-      }
+      if (/RenderingCancelled/i.test(String((error as Error)?.message || error))) return;
+      console.warn("WebBat: a PDF page did not render", error);
+      view.renderedScale = scale;
+      await this.showFallback(view, css, shortReason(error));
       return;
     } finally {
       view.task = null;
     }
+    // pdf.js can resolve a render that drew nothing: a missing CJK font pack or
+    // a JPEG-2000 image is skipped without an error. A page with text but no
+    // ink is a page that failed, and its text is worth showing.
+    if (this.canvasIsBlank(view.canvas)) {
+      const text = await this.pageText(view);
+      if (text) {
+        view.renderedScale = scale;
+        // A page that failed is retried on the next zoom; the flag is for a
+        // reader who chose the text view.
+        view.textView = false;
+        await this.showFallback(view, css, "the page drew nothing");
+        return;
+      }
+    }
     await this.buildTextLayer(view, css);
     this.buildFields(view);
     this.paintMarks(view);
+  }
+
+  /** True when a sample of the canvas carries no ink. */
+  private canvasIsBlank(canvas: HTMLCanvasElement): boolean {
+    try {
+      const small = document.createElement("canvas");
+      small.width = 64;
+      small.height = 64;
+      const context = small.getContext("2d");
+      if (!context) return false;
+      context.drawImage(canvas, 0, 0, 64, 64);
+      const image = context.getImageData(0, 0, 64, 64);
+      return isBlankSample({ data: image.data, width: 64, height: 64 }, 1);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The page's own words, joined into one line of text. */
+  private async pageText(view: PageView): Promise<string> {
+    try {
+      const content = await view.page.getTextContent();
+      return content.items
+        .map((item) => (typeof (item as { str?: string }).str === "string" ? (item as { str: string }).str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * A page that pdf.js could not draw, shown as its text instead.
+   *
+   * The line above the page says why in one sentence, so a reader knows the
+   * page is not blank and knows what to do about it.
+   */
+  private async showFallback(view: PageView, css: PdfViewport, reason: string): Promise<void> {
+    if (this.closed) return;
+    view.fallback?.remove();
+    view.fallbackLine?.remove();
+    const line = view.holder.createDiv({ cls: "webbat-pdf-fallback-line" });
+    line.style.cssText =
+      "position:absolute;left:0;right:0;top:-20px;font-size:11px;line-height:16px;color:var(--text-muted);";
+    line.setText(fallbackLine(view.number, reason));
+    view.fallbackLine = line;
+    view.holder.dataset.fallback = "1";
+
+    const box = view.holder.createDiv({ cls: "webbat-pdf-fallback" });
+    box.style.cssText =
+      `position:absolute;inset:0;overflow:auto;padding:28px;background:var(--background-primary);color:var(--text-normal);font-size:${Math.max(11, Math.round(this.scale * 13))}px;line-height:1.55;`;
+    box.style.width = `${Math.round(css.width)}px`;
+    box.style.height = `${Math.round(css.height)}px`;
+    const text = await this.pageText(view);
+    if (text) {
+      box.createEl("p", { cls: "webbat-pdf-fallback-text", text });
+    } else {
+      box.createEl("p", { cls: "webbat-pdf-fallback-note", text: noTextLine(view.number, reason) });
+    }
+    view.fallback = box;
   }
 
   private async buildTextLayer(view: PageView, css: PdfViewport): Promise<void> {

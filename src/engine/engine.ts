@@ -1,11 +1,13 @@
 /** Engine contracts shared by the real Chromium engine and the frame fallback. */
 
 import type {
+  AppMetric,
   EngineCapabilities,
   EngineEvent,
   EngineKind,
   PageSize,
   PageSnapshot,
+  PrintToPdfOptions,
   Rect,
   SiteRules,
 } from "../types";
@@ -34,6 +36,10 @@ export interface ReaderOptions {
   color?: string;
   /** Link colour inside the reader column. */
   link?: string;
+  /** A CSS font-family for the reader column. */
+  fontFamily?: string;
+  /** Line height of the reader column, 1.2 to 2.2. */
+  lineHeight?: number;
 }
 
 export interface PageHost {
@@ -65,8 +71,19 @@ export interface PageHost {
   source(): Promise<string | null>;
   /** A PNG of the visible page, base64 encoded, or null. */
   capture(): Promise<string | null>;
-  /** Chromium's print-to-PDF, base64 encoded, or null. */
-  printToPDF(): Promise<string | null>;
+  /**
+   * Chromium's print-to-PDF, base64 encoded, or null. Options follow the print
+   * preview: page range, paper size, orientation, margins and scale.
+   */
+  printToPDF(options?: PrintToPdfOptions): Promise<string | null>;
+  /**
+   * Ask Chromium to freeze the page with its lifecycle API. Resolves true when
+   * the page was frozen, false when the engine cannot (the caller then unloads
+   * the tab instead, which costs the page its state).
+   */
+  freeze(): Promise<boolean>;
+  /** Wake a frozen page again. */
+  thaw(): Promise<boolean>;
   /** Open the system print dialog for this page. */
   print(): boolean;
   /** Save the page as one HTML file. Resolves true when the file was written. */
@@ -126,6 +143,16 @@ export interface BrowserEngine {
   setSiteRules(rules: Record<string, SiteRules>): void;
   /** One row per live page: process id, memory in MB and CPU percent. */
   metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }>;
+  /** Every process the app runs, for the task manager's full list. */
+  appMetrics(): Promise<AppMetric[]>;
+  /**
+   * Encrypt a secret with the operating system's keychain, through Electron's
+   * safeStorage. Resolves null when no keychain is available: the caller must
+   * then keep the secret out of the data file rather than write it plainly.
+   */
+  safeEncrypt(text: string): Promise<string | null>;
+  /** Decrypt a value made by safeEncrypt, or null when it cannot be read. */
+  safeDecrypt(data: string): Promise<string | null>;
   /** Turn remembered logins on or off for new page loads. */
   setRememberLogins(on: boolean): void;
   /** Where downloads go when the user does not pick a folder for each one. */

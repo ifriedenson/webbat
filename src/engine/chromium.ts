@@ -5,10 +5,12 @@
  */
 
 import type {
+  AppMetric,
   EngineCapabilities,
   EngineEvent,
   PageSize,
   PageSnapshot,
+  PrintToPdfOptions,
   Rect,
   SiteRules,
 } from "../types";
@@ -197,8 +199,20 @@ class ChromiumHost implements PageHost {
   capture(): Promise<string | null> {
     return this.engine.requestCapture(this.hostId);
   }
-  printToPDF(): Promise<string | null> {
-    return this.engine.requestPdf(this.hostId);
+  printToPDF(options?: PrintToPdfOptions): Promise<string | null> {
+    return this.engine.requestPdf(this.hostId, options);
+  }
+  freeze(): Promise<boolean> {
+    return Promise.resolve(this.engine.call("freeze", this.hostId)).then(
+      (value) => value === true,
+      () => false,
+    );
+  }
+  thaw(): Promise<boolean> {
+    return Promise.resolve(this.engine.call("thaw", this.hostId)).then(
+      (value) => value === true,
+      () => false,
+    );
   }
   print(): boolean {
     return this.engine.call("print", this.hostId) === true;
@@ -434,8 +448,8 @@ export class ChromiumEngine implements BrowserEngine {
     return this.requestText("source", this.pendingSource, hostId, 15000);
   }
 
-  requestPdf(hostId: number): Promise<string | null> {
-    return this.requestText("pdf", this.pendingPdf, hostId, 30000);
+  requestPdf(hostId: number, options?: PrintToPdfOptions): Promise<string | null> {
+    return this.requestText("pdf", this.pendingPdf, hostId, 30000, options);
   }
 
   requestSaved(hostId: number, path: string): Promise<boolean> {
@@ -475,6 +489,27 @@ export class ChromiumEngine implements BrowserEngine {
   }
 
   /** Per-tab process metrics, as the bridge reads them from Electron. */
+  /** Every process the app runs, from Electron's own metrics. */
+  async appMetrics(): Promise<AppMetric[]> {
+    const raw = this.call("appMetrics");
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (item): item is AppMetric =>
+        !!item && typeof item === "object" && typeof (item as AppMetric).pid === "number",
+    );
+  }
+
+  /** The OS keychain, through Electron's safeStorage. Null when unavailable. */
+  async safeEncrypt(text: string): Promise<string | null> {
+    const value = this.call("safeEncrypt", text);
+    return typeof value === "string" && value ? value : null;
+  }
+
+  async safeDecrypt(data: string): Promise<string | null> {
+    const value = this.call("safeDecrypt", data);
+    return typeof value === "string" ? value : null;
+  }
+
   metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }> {
     const rows = this.call("metrics");
     if (!Array.isArray(rows)) return [];
@@ -492,6 +527,7 @@ export class ChromiumEngine implements BrowserEngine {
     waiting: Map<number, PendingText>,
     hostId: number,
     timeoutMs: number,
+    extra?: unknown,
   ): Promise<string | null> {
     const token = ++this.token;
     return new Promise((resolve) => {
@@ -500,7 +536,8 @@ export class ChromiumEngine implements BrowserEngine {
         resolve(null);
       }, timeoutMs);
       waiting.set(token, { resolve, timer });
-      this.call(method, hostId, token);
+      if (extra === undefined) this.call(method, hostId, token);
+      else this.call(method, hostId, token, extra);
     });
   }
 

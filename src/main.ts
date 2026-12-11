@@ -11,7 +11,8 @@ import { sanitizeReadingList } from "./core/readingList";
 import { sanitizeTabGroups } from "./core/tabGroups";
 import { sanitizeLogins, saveLogin, originLabel, originKey } from "./core/logins";
 import { engineById, resolveSearchTemplate } from "./core/searchEngines";
-import { isReaderTheme } from "./core/readerTheme";
+import { isReaderFont, isReaderTheme } from "./core/readerTheme";
+import { normalizePrintOptions } from "./core/printOptions";
 import { hasSiteStyle, sanitizeSiteStyle, type SiteStyle } from "./core/siteStyle";
 import { joinDownloadPath, isInsideVault } from "./core/downloadTarget";
 import { profilePartition } from "./core/profiles";
@@ -100,6 +101,8 @@ export default class WebBatPlugin extends Plugin {
     if (this.engine instanceof ChromiumEngine) {
       this.engine.setPermissionDecisions(this.settings.permissionDecisions);
     }
+    // A 0.6.0 data file holds plain passwords; the keychain can take them now.
+    void this.migrateLogins();
     if (this.engine.kind === "iframe") {
       new Notice(
         `${PLUGIN_NAME}: Electron's remote module is unavailable, so pages open in a frame. Sites that refuse framing will not load.`,
@@ -135,6 +138,17 @@ export default class WebBatPlugin extends Plugin {
     const engine = this.engine;
     if (!engine) return;
     engine.setAskDownloads(this.settings.askDownloadFolder === true);
+    // A download belongs in the vault, so it is there when the download ends and
+    // the pane can open it. Chromium needs an absolute path; the vault's own
+    // folder is turned into one here.
+    const folder = (this.settings.downloadFolder || "").replace(/^\/+|\/+$/g, "");
+    const adapter = this.app.vault.adapter as { getBasePath?: () => string; mkdir?: (path: string) => Promise<unknown> };
+    const base = typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "";
+    if (base && folder) {
+      void adapter.mkdir?.(folder).catch(() => undefined);
+      engine.setDownloadDir(`${base}/${folder}`);
+      return;
+    }
     engine.setDownloadDir("");
   }
 
@@ -317,7 +331,12 @@ export default class WebBatPlugin extends Plugin {
       new Notice(`${PLUGIN_NAME}: saved ${record.filename}`);
     } else if (record.state === "interrupted" && previous?.state !== "interrupted") {
       new Notice(`${PLUGIN_NAME}: ${record.filename} was interrupted; the downloads panel can resume it.`);
-    } else if (record.state === "cancelled" && previous?.state !== "cancelled") {
+    } else if (
+      record.state === "cancelled" &&
+      (previous?.state === "progressing" || previous?.state === "paused")
+    ) {
+      // A transfer dropped on purpose, before it had any bytes (the question was
+      // asked and answered), says nothing: it is not an error.
       new Notice(`${PLUGIN_NAME}: ${record.filename} was cancelled.`);
     } else if (!previous && !this.downloadAsks.has(record.id)) {
       new Notice(
@@ -335,8 +354,12 @@ export default class WebBatPlugin extends Plugin {
     return () => this.downloadListeners.delete(listener);
   }
 
+  /** Where finished downloads land: the vault's own folder, as an absolute path. */
   downloadsDirectory(): string {
-    return this.engine?.downloadDirectory || "";
+    const folder = (this.settings.downloadFolder || DEFAULT_DOWNLOAD_FOLDER).replace(/^\/+|\/+$/g, "");
+    const adapter = this.app.vault.adapter as { getBasePath?: () => string };
+    const base = typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "";
+    return base && folder ? `${base}/${folder}` : folder;
   }
 
   openDownloads(): void {
@@ -423,6 +446,41 @@ export default class WebBatPlugin extends Plugin {
     return this.settings.logins.find((entry) => entry.origin === origin) ?? null;
   }
 
+  /**
+   * The password of a stored login, decrypted with the OS keychain.
+   *
+   * A row from 0.6.0 still carries plain text; it is read once and replaced by
+   * an encrypted value the next time the logins are migrated.
+   */
+  async loginPassword(login: StoredLogin): Promise<string> {
+    if (login.secret) {
+      const value = await this.engine?.safeDecrypt(login.secret);
+      return value ?? "";
+    }
+    return login.password ?? "";
+  }
+
+  /**
+   * Encrypt every plain-text login that 0.6.0 left in the data file.
+   *
+   * Without a keychain the rows are left alone rather than deleted: the user
+   * can still see them in settings and remove them.
+   */
+  async migrateLogins(): Promise<void> {
+    const engine = this.engine;
+    if (!engine) return;
+    let changed = false;
+    for (const login of this.settings.logins) {
+      if (login.secret || !login.password) continue;
+      const secret = await engine.safeEncrypt(login.password);
+      if (!secret) continue;
+      login.secret = secret;
+      login.password = "";
+      changed = true;
+    }
+    if (changed) await this.saveSettings();
+  }
+
   private offerLogin(origin: string, username: string, password: string): void {
     if (!this.settings.rememberLogins) return;
     if (!originKey(origin) || !username || !password) return;
@@ -430,16 +488,28 @@ export default class WebBatPlugin extends Plugin {
     if (existing && existing.username === username && existing.password === password) return;
     new AskModal(this.app, {
       title: `${PLUGIN_NAME}: save this login?`,
-      body: `Save the login for ${originLabel(origin)} in this vault's plugin data file? It is stored as plain text and never sent anywhere.`,
+      body: `Save the login for ${originLabel(origin)}? The password is encrypted with this computer's keychain and never sent anywhere.`,
       detail: `${username} at ${originLabel(origin)}`,
       confirmText: "Save",
       cancelText: "Not now",
       onConfirm: () => {
-        this.settings.logins = saveLogin(this.settings.logins, { origin, username, password });
-        void this.saveSettings();
-        new Notice(`${PLUGIN_NAME}: login saved for ${originLabel(origin)}.`);
+        void this.saveLoginEncrypted(origin, username, password);
       },
     }).open();
+  }
+
+  /** Encrypt, then store. Without a keychain nothing is written. */
+  private async saveLoginEncrypted(origin: string, username: string, password: string): Promise<void> {
+    const secret = await this.engine?.safeEncrypt(password);
+    if (!secret) {
+      new Notice(
+        `${PLUGIN_NAME}: this computer has no keychain available, so the login was not saved.`,
+      );
+      return;
+    }
+    this.settings.logins = saveLogin(this.settings.logins, { origin, username, secret });
+    await this.saveSettings();
+    new Notice(`${PLUGIN_NAME}: login saved for ${originLabel(origin)}, encrypted.`);
   }
 
   forgetLogin(origin: string): void {
@@ -465,9 +535,55 @@ export default class WebBatPlugin extends Plugin {
 
   /** Switch profile: the engine starts again on the new jar, and the pane's
    * tabs close because a tab carries the session it was opened in. */
+  /** The browser settings a profile owns, in the order they are swapped. */
+  private static readonly PROFILE_KEYS = [
+    "bookmarks",
+    "homeUrl",
+    "searchEngine",
+    "siteSearch",
+    "readerTheme",
+    "readerFont",
+    "readerFontSize",
+    "readerWidth",
+    "readerLineHeight",
+    "darkPages",
+    "askDownloadFolder",
+    "downloadFolder",
+    "startBackground",
+    "siteStyles",
+    "textZoom",
+  ] as const;
+
+  /** Copy the live values into the profile that is about to be left. */
+  private snapshotProfile(id: string): void {
+    const profile = this.settings.profiles.find((item) => item.id === id);
+    if (!profile) return;
+    const data: Record<string, unknown> = {};
+    for (const key of WebBatPlugin.PROFILE_KEYS) {
+      data[key] = JSON.parse(JSON.stringify(this.settings[key] ?? null));
+    }
+    profile.data = data;
+  }
+
+  /** Put a profile's own values back, or the defaults for a new profile. */
+  private applyProfile(id: string): void {
+    const profile = this.settings.profiles.find((item) => item.id === id);
+    const data = profile?.data;
+    const flat = this.settings as unknown as Record<string, unknown>;
+    const defaults = DEFAULT_SETTINGS as unknown as Record<string, unknown>;
+    for (const key of WebBatPlugin.PROFILE_KEYS) {
+      const value = data && key in data ? data[key] : defaults[key];
+      flat[key] = JSON.parse(JSON.stringify(value ?? null));
+    }
+  }
+
   async setProfile(id: string): Promise<void> {
     if (!id || id === this.settings.activeProfile) return;
+    // The profile that is being left keeps its own bookmarks and browser
+    // settings; the one that is entered brings its own back.
+    this.snapshotProfile(this.settings.activeProfile);
     this.settings.activeProfile = id;
+    this.applyProfile(id);
     await this.saveSettings();
     this.restartEngine();
     for (const view of this.getViews()) view.resetForProfile();
@@ -738,6 +854,9 @@ export default class WebBatPlugin extends Plugin {
       void view.closeOtherTabs(),
     );
     viewCommand("print", `${PLUGIN_NAME}: print this page`, (view) => view.printPage());
+    viewCommand("print-preview", `${PLUGIN_NAME}: print preview`, (view) =>
+      void view.showPrintPreview(),
+    );
     viewCommand("save-page", `${PLUGIN_NAME}: save this page as an HTML file`, (view) =>
       void view.savePageHtml(),
     );
@@ -820,6 +939,12 @@ export default class WebBatPlugin extends Plugin {
     merged.autoReader = merged.autoReader === true;
     merged.followObsidianTheme = merged.followObsidianTheme === true;
     merged.readerTheme = isReaderTheme(merged.readerTheme) ? merged.readerTheme : "light";
+    merged.readerFont = isReaderFont(merged.readerFont) ? merged.readerFont : "serif";
+    merged.readerLineHeight =
+      typeof merged.readerLineHeight === "number" && Number.isFinite(merged.readerLineHeight)
+        ? Math.min(2.2, Math.max(1.2, Math.round(merged.readerLineHeight * 10) / 10))
+        : DEFAULT_SETTINGS.readerLineHeight;
+    merged.printOptions = normalizePrintOptions(merged.printOptions);
     merged.downloadFolder =
       typeof merged.downloadFolder === "string" ? merged.downloadFolder.trim() : DEFAULT_DOWNLOAD_FOLDER;
     merged.startBackground =

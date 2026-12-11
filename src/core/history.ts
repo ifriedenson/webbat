@@ -141,6 +141,72 @@ export function clearHistory(): HistoryEntry[] {
   return [];
 }
 
+/** A filter over the history list: words, and a day range, both optional. */
+export interface HistoryFilter {
+  /** Words to find in the title or the address, case-insensitive. */
+  text: string;
+  /** First day to keep, `YYYY-MM-DD` in local time. Empty means no start. */
+  from: string;
+  /** Last day to keep, `YYYY-MM-DD` in local time, inclusive. Empty means no end. */
+  to: string;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The local calendar day of a timestamp, as `YYYY-MM-DD`. */
+export function dayKey(ms: number): string {
+  const date = new Date(ms);
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function inDayRange(ms: number, from: string, to: string): boolean {
+  const key = dayKey(ms);
+  if (DAY.test(from) && key < from) return false;
+  if (DAY.test(to) && key > to) return false;
+  return true;
+}
+
+function matchesText(entry: HistoryEntry, text: string): boolean {
+  if (!text) return true;
+  return (entry.title ?? "").toLowerCase().includes(text) || entry.url.toLowerCase().includes(text);
+}
+
+/**
+ * The rows a search box and a date range keep.
+ * A day range is inclusive at both ends and compares calendar days, so a visit
+ * at 23:00 on the "to" day is kept.
+ */
+export function filterHistory(entries: HistoryEntry[], filter: HistoryFilter): HistoryEntry[] {
+  const text = (filter.text ?? "").trim().toLowerCase();
+  const from = (filter.from ?? "").trim();
+  const to = (filter.to ?? "").trim();
+  return entries.filter(
+    (entry) => matchesText(entry, text) && inDayRange(entry.lastVisit, from, to),
+  );
+}
+
+/** The rows a "clear this range" keeps: everything outside it. */
+export function removeRange(entries: HistoryEntry[], filter: HistoryFilter): HistoryEntry[] {
+  const from = (filter.from ?? "").trim();
+  const to = (filter.to ?? "").trim();
+  // No days means no range: clearing must not wipe the list by accident. That
+  // is what "Clear all history" is for.
+  if (!DAY.test(from) && !DAY.test(to)) return entries.slice();
+  return entries.filter((entry) => !inDayRange(entry.lastVisit, from, to));
+}
+
+/** Visits per calendar day, keyed `YYYY-MM-DD`. */
+export function countByDay(entries: HistoryEntry[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const entry of entries) {
+    const key = dayKey(entry.lastVisit);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
 /** Drop malformed or hostile rows from persisted data. */
 export function sanitizeHistory(raw: unknown): HistoryEntry[] {
   if (!Array.isArray(raw)) return [];

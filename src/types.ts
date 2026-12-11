@@ -87,8 +87,40 @@ export interface SiteRules {
 export interface StoredLogin {
   origin: string;
   username: string;
+  /** Plain text, only for rows written by 0.6.0 before they are migrated. */
   password: string;
+  /** The password encrypted with the OS keychain, base64. Preferred. */
+  secret?: string;
   savedAt: number;
+}
+
+/**
+ * What a print preview asks Chromium to do. Paper is a name so the caller does
+ * not have to know micron sizes, and a page range is the same string a person
+ * types in Chrome: "1-3,5".
+ */
+export interface PrintToPdfOptions {
+  pageRanges?: string;
+  /** A4, Letter, Legal, A5 or A3. Empty keeps the page's own CSS page size. */
+  pageSize?: string;
+  landscape?: boolean;
+  /** Inches. */
+  margins?: { top: number; right: number; bottom: number; left: number };
+  /** 0.1 to 2, where 1 is 100 %. */
+  scale?: number;
+  printBackground?: boolean;
+}
+
+/** One Electron process, for the task manager's full list. */
+export interface AppMetric {
+  pid: number;
+  /** Browser, GPU, Utility, Tab, and so on. */
+  type: string;
+  /** Percent of one core. */
+  cpu: number;
+  /** Working set in megabytes. */
+  memory: number;
+  title: string;
 }
 
 export interface TabInfo {

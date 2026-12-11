@@ -9,6 +9,12 @@
 export interface Profile {
   id: string;
   name: string;
+  /**
+   * The profile's own bookmarks and browser settings, kept as a snapshot so a
+   * switch is a swap: the values live in the flat settings while the profile
+   * is in use, and here while it is not.
+   */
+  data?: Record<string, unknown>;
 }
 
 export const DEFAULT_PROFILE_ID = "default";

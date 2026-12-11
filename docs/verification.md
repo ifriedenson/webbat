@@ -9,8 +9,8 @@ again with the mobile flags set at a 390 px viewport.
 
 | | |
 | --- | --- |
-| Date | 2026-12-11 02:19 UTC |
-| Version | WebBat 0.3.1 |
+| Date | 2026-12-11 02:29 UTC |
+| Version | WebBat 0.4.0 |
 | Obsidian | 1.15.1 (`obsidian-1.15.1.tar.gz`) |
 | Electron / Chromium | 43.8.9 / 150.0.7871.250 |
 | Desktop pass | 1280×800 renderer, `Platform.isMobile = false` |
@@ -18,7 +18,7 @@ again with the mobile flags set at a 390 px viewport.
 | Vault | `build/audit/vault`, a fixture vault with the plugin in `.obsidian/plugins/webbat` |
 | Site | `scripts/audit/fixture-server.mjs`, a local HTTP server on 127.0.0.1 |
 | Driver | `scripts/audit/run.mjs` over CDP, plus `@electron/remote` inside the renderer |
-| Result | **49 checks passed, 0 failed** |
+| Result | **55 checks passed, 0 failed** |
 
 ## How to reproduce it
 
@@ -62,7 +62,7 @@ LD_LIBRARY_PATH=/tmp/odesk/lib FONTCONFIG_PATH=/tmp/odesk/etc/fonts \
 
 ## What a headless run has to get right
 
-Six things in this environment will silently defeat a naive harness, and the run asserts on all
+Seven things in this environment will silently defeat a naive harness, and the run asserts on all
 of them:
 
 1. **Obsidian only opens the app window for a vault it knows.** A path argument alone leaves it on
@@ -89,18 +89,22 @@ of them:
 6. **Site rules are keyed by full origin.** The permission and login checks use the origin the
    fixture server actually serves (`http://127.0.0.1:PORT`), not the bare host, as a person's
    decisions are stored in WebBat.
+7. **A sleeping tab has no page to measure.** The sleep check reads the tab's own state and address
+   after the page is destroyed, then picks the tab and waits for the reload, so the check proves the
+   tab came back rather than that a host object still exists.
 
 ## Unit tests
 
-`npm test` runs node:test over the built test files: **284 tests, 284 passed, 0
-failed**. They cover history, bookmarks, find in page, downloads (state, naming, collision), site
-settings and per-site zoom, logins, the reading list, tab groups, the start page, URL handling, tab
-sessions, tab order, link suggestions and clipping.
+`npm test` runs node:test over the built test files: **310 tests, 310 passed, 0
+failed**. They cover history, bookmarks and folder operations, find in page, downloads (state,
+naming, collision), site settings and per-site zoom, logins, the reading list, tab groups, tab
+search, tab sleep, the start page, URL handling, tab sessions, tab order, link suggestions and
+clipping.
 
 ## Checks
 
 Every line below was produced by the run above; `build/audit/results.md` is the same list without
-this prose. **49 passed, 0 failed.**
+this prose. **55 passed, 0 failed.**
 
 ### Environment
 
@@ -111,9 +115,9 @@ this prose. **49 passed, 0 failed.**
 
 ### Plugin
 
-- **PASS** — WebBat 0.3.1 loads as a community plugin
-  - observed: `WebBat 0.3.1 (id webbat, desktop only true)`
-- **PASS** — The Chromium engine starts with the 0.3.1 capabilities
+- **PASS** — WebBat 0.4.0 loads as a community plugin
+  - observed: `WebBat 0.4.0 (id webbat, desktop only true)`
+- **PASS** — The Chromium engine starts with the 0.4.0 capabilities
   - observed: `Chromium via Electron WebContentsView: Electron 43.8.9, Chromium 150.0.7871.250`
 
 ### The pane
@@ -126,14 +130,14 @@ this prose. **49 passed, 0 failed.**
 - **PASS** — Navigating loads a real page in a top-level WebContents
   - observed: `Alpha — WebBat fixture in a live WebContents, body "Alpha page The quick brown fox jumps over the lazy dog. This"`
 - **PASS** — Back, forward and hard reload use the browser's own history
-  - observed: `A → B → back → forward → hard reload, still http://127.0.0.1:40035/b with canGoBack true`
+  - observed: `A → B → back → forward → hard reload, still http://127.0.0.1:38549/b with canGoBack true`
 - **PASS** — Home goes to the home page from settings
-  - observed: `home button opened http://127.0.0.1:40035/c`
+  - observed: `home button opened http://127.0.0.1:38549/c`
 
 ### Tabs
 
 - **PASS** — Pin, duplicate and reorder act on the real tab list
-  - observed: `pinned http://127.0.0.1:40035/a to the front, duplicated a tab (2 → 3)`
+  - observed: `pinned http://127.0.0.1:38549/a to the front, duplicated a tab (2 → 3)`
 - **PASS** — A closed tab can be restored
   - observed: `3 → 2 after closing → 3 after restore`
 - **PASS** — Reopen last session opens the pages that were saved
@@ -146,7 +150,7 @@ this prose. **49 passed, 0 failed.**
 - **PASS** — The find bar is captured
   - observed: `docs/findbar.png (2 kB, 928×51)`
 - **PASS** — A final desktop screenshot of the pane was captured
-  - observed: `docs/pane-0.3.1.png (48 kB)`
+  - observed: `docs/pane-0.4.0.png (48 kB)`
 
 ### Find in page
 
@@ -170,9 +174,9 @@ this prose. **49 passed, 0 failed.**
 ### Downloads
 
 - **PASS** — A running download can be paused, resumed and cancelled
-  - observed: `paused at 0 bytes, resumed, cancelled; panel shot docs/downloads-panel.png (23 kB, 576×387)`
+  - observed: `paused at 0 bytes, resumed, cancelled; panel shot docs/downloads-panel.png (24 kB, 576×387)`
 - **PASS** — The downloads panel lists a finished file with open and show actions
-  - observed: `webbat-fixture.txt saved to /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (16).txt; panel buttons ["Open the file","Show in folder","Copy source link","Show in folder","Copy source link","Clear finished"]; docs/downloads-panel.png (25 kB, 576×449)`
+  - observed: `webbat-fixture.txt saved to /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (18).txt; panel buttons ["Open the file","Show in folder","Copy source link","Show in folder","Copy source link","Clear finished"]; docs/downloads-panel.png (25 kB, 576×449)`
 - **PASS** — Finished downloads can be cleared from the panel
   - observed: `cleared 2 finished of 2 rows, 0 left`
 
@@ -195,17 +199,17 @@ this prose. **49 passed, 0 failed.**
 ### Popups
 
 - **PASS** — A target=_blank link opens in a new tab instead of a popup window
-  - observed: `1 new tab for the link, ending at http://127.0.0.1:40035/b`
+  - observed: `1 new tab for the link, ending at http://127.0.0.1:38549/b`
 
 ### Permissions
 
 - **PASS** — A page's permission request asks the user and the answer is remembered
-  - observed: `prompted once ("WebBat: a site wants a permission127.0.0.1:40035 asks to use…"), allowed, and stored for http://127.0.0.1:40035/perm`
+  - observed: `prompted once ("WebBat: a site wants a permission127.0.0.1:38549 asks to use…"), allowed, and stored for http://127.0.0.1:38549/perm`
 
 ### Logins
 
 - **PASS** — A submitted login is offered, saved and filled on the next visit
-  - observed: `prompted, saved one login for http://127.0.0.1:40035, and filled "isaac" with 7 password characters on the next visit`
+  - observed: `prompted, saved one login for http://127.0.0.1:38549, and filled "isaac" with 7 password characters on the next visit`
 
 ### Context menu
 
@@ -215,7 +219,7 @@ this prose. **49 passed, 0 failed.**
 ### Capture
 
 - **PASS** — Capture this page writes a PNG into the vault
-  - observed: `Clippings/WebBat captures/2026-12-11 127.0.0.1.png in the vault, 22077 bytes`
+  - observed: `Clippings/WebBat captures/2026-12-11 127.0.0.1.png in the vault, 21985 bytes`
 - **PASS** — Copy page as Markdown puts the page text on the clipboard
   - observed: `221 characters of Markdown, starting "# Alpha page"`
 - **PASS** — Send this page to a note writes a Markdown note
@@ -226,19 +230,19 @@ this prose. **49 passed, 0 failed.**
 - **PASS** — An image document renders inside the tab
   - observed: `image document with 1 image, 1px wide`
 - **PASS** — A PDF opens in the tab instead of downloading
-  - observed: `PDF document at http://127.0.0.1:40035/doc.pdf (embed false, text ""), not downloaded`
+  - observed: `PDF document at http://127.0.0.1:38549/doc.pdf (embed false, text ""), not downloaded`
 
 ### Reading list
 
 - **PASS** — A page can be saved to the reading list and read later
   - observed: `saved Alpha — WebBat fixture, 1 unread, 1 row in the modal; docs/reading-list.png (18 kB, 576×258)`
 - **PASS** — The start page shows favourites, frequent pages and the reading list
-  - observed: `sections ["Frequently visited","Reading list"]; docs/start-page.png (74 kB)`
+  - observed: `sections ["Frequently visited","Reading list"]; docs/start-page.png (76 kB)`
 
 ### Tab overview
 
 - **PASS** — Every open tab appears as a card and a card switches tabs
-  - observed: `8 cards for 8 tabs, click switched to http://127.0.0.1:40035/popup; docs/tab-overview.png (33 kB, 576×460)`
+  - observed: `8 cards for 8 tabs, click switched to http://127.0.0.1:38549/popup; docs/tab-overview.png (34 kB, 576×514)`
 
 ### Tab groups
 
@@ -260,6 +264,36 @@ this prose. **49 passed, 0 failed.**
 - **PASS** — The pane lists its shortcuts and registers the commands
   - observed: `12 shortcuts listed, 5 commands registered; docs/shortcuts.png (50 kB, 576×605)`
 
+### Tab search
+
+- **PASS** — The tab overview filters tabs by title and address
+  - observed: `1 of 8 tabs matched "beta"; docs/tab-search.png (13 kB, 576×275)`
+
+### Tab mute
+
+- **PASS** — A tab can be muted and unmuted from the strip
+  - observed: `muted, speaker shown in the strip, unmuted again`
+
+### Sleeping tabs
+
+- **PASS** — A background tab can sleep and reloads when it is picked
+  - observed: `slept with the address kept, woke and loaded "Beta — WebBat fixture"`
+
+### Save as PDF
+
+- **PASS** — A page is printed to a PDF file in the vault
+  - observed: `Clippings/WebBat captures/2026-12-11 127.0.0.1.pdf, 16448 bytes`
+
+### Task manager
+
+- **PASS** — The task manager lists a process and memory for each tab
+  - observed: `9 rows, pids 24347, 24337, 24464, memory 99 MB, 94 MB, 78 MB; docs/task-manager.png (62 kB, 576×625)`
+
+### Bookmark manager
+
+- **PASS** — The bookmark manager groups bookmarks by folder
+  - observed: `folders ["Reading","Work"], 2 bookmarks; docs/bookmarks-manager.png (14 kB, 576×213)`
+
 ### Console
 
 - **PASS** — The plugin logged no errors in the desktop run
@@ -278,17 +312,23 @@ this prose. **49 passed, 0 failed.**
 - **PASS** — Leaving the mobile flags puts the desktop pane back
   - observed: `engine chromium, 1 pane, page loaded again`
 
-Totals: **49 passed, 0 failed**.
+Totals: **55 passed, 0 failed**.
 
 ## Screenshots
 
 ![The tab strip with pinned and private tabs](tabstrip.png)
 
+![Tab search over the open tabs](tab-search.png)
+
+![The tab overview grid](tab-overview.png)
+
+![The task manager with a process and memory per tab](task-manager.png)
+
+![The bookmark manager, grouped by folder](bookmarks-manager.png)
+
 ![The start page with frequently visited pages and the reading list](start-page.png)
 
 ![The reading list panel](reading-list.png)
-
-![The tab overview grid](tab-overview.png)
 
 ![Saved tab groups](tab-groups.png)
 
@@ -306,4 +346,4 @@ Totals: **49 passed, 0 failed**.
 
 ![The pane under mobile flags at 390 px](mobile-390.png)
 
-![The desktop pane at the end of the run](pane-0.3.1.png)
+![The desktop pane at the end of the run](pane-0.4.0.png)

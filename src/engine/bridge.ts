@@ -808,6 +808,9 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       entry.zoom = zoom;
       push({ type: "zoom", hostId: id, zoom: zoom });
     });
+    wc.on("audio-state-changed", function (event) {
+      push({ type: "audible", hostId: id, audible: !!(event && event.audible) });
+    });
     wc.on("enter-html-full-screen", function () { push({ type: "fullscreen", hostId: id, on: true }); });
     wc.on("leave-html-full-screen", function () { push({ type: "fullscreen", hostId: id, on: false }); });
     wc.on("context-menu", function (event, params) {
@@ -962,6 +965,68 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       }).catch(function () {
         push({ type: "source", hostId: hostId, token: token, html: null });
       });
+    },
+
+    setMuted: function (hostId, on) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try { entry.wc.setAudioMuted(!!on); } catch (e) { return false; }
+      return !!on;
+    },
+
+    isMuted: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try { return !!entry.wc.isAudioMuted(); } catch (e) { return false; }
+    },
+
+    /**
+     * Chromium's own print-to-PDF, the same engine Chrome's "Save as PDF" uses.
+     * The bytes go back as base64 so the plugin can write them into the vault.
+     */
+    pdf: function (hostId, token) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "pdf", hostId: hostId, token: token, data: null });
+        return;
+      }
+      entry.wc.printToPDF({ printBackground: true, preferCSSPageSize: true }).then(function (buffer) {
+        var data = null;
+        try { data = buffer ? buffer.toString("base64") : null; } catch (e) { data = null; }
+        push({ type: "pdf", hostId: hostId, token: token, data: data });
+      }).catch(function () {
+        push({ type: "pdf", hostId: hostId, token: token, data: null });
+      });
+    },
+
+    /**
+     * One row per page: the process id Chromium gave it, and the memory and CPU
+     * Electron reports for that process. This is the pane's task manager.
+     */
+    metrics: function () {
+      var byPid = {};
+      try {
+        var list = electron.app.getAppMetrics();
+        for (var i = 0; i < list.length; i++) { byPid[list[i].pid] = list[i]; }
+      } catch (e) {}
+      var out = [];
+      hosts.forEach(function (entry, id) {
+        var pid = 0;
+        try { pid = entry.wc.getOSProcessId(); } catch (e) { pid = 0; }
+        var metric = byPid[pid];
+        var memory = 0;
+        var cpu = 0;
+        if (metric) {
+          memory = metric.memory && typeof metric.memory.workingSetSize === "number"
+            ? Math.round(metric.memory.workingSetSize / 1024)
+            : 0;
+          cpu = metric.cpu && typeof metric.cpu.percentCPUUsage === "number"
+            ? Math.round(metric.cpu.percentCPUUsage * 10) / 10
+            : 0;
+        }
+        out.push({ hostId: id, pid: pid, memory: memory, cpu: cpu });
+      });
+      return out;
     },
 
     capture: function (hostId, token) {

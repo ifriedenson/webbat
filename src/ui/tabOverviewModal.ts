@@ -1,4 +1,5 @@
 import { App, Modal, setIcon } from "obsidian";
+import { filterTabs } from "../core/tabSearch";
 import type { TabInfo } from "../types";
 import { PLUGIN_NAME } from "../constants";
 import { prettyUrl } from "../core/url";
@@ -11,13 +12,17 @@ export interface TabOverviewOptions {
 }
 
 /**
- * Safari's tab overview: every open tab as a card, in one grid.
+ * Safari's tab overview and Chrome's tab search in one place: every open tab
+ * as a card, with a filter box over the titles and addresses.
  *
  * The pane's strip is a single row, so a grid is the only way to see many tabs
  * at once without a second window.
  */
 export class TabOverviewModal extends Modal {
   private readonly options: TabOverviewOptions;
+  private query = "";
+  private listEl: HTMLElement | null = null;
+  private countEl: HTMLElement | null = null;
 
   constructor(app: App, options: TabOverviewOptions) {
     super(app);
@@ -26,25 +31,49 @@ export class TabOverviewModal extends Modal {
 
   override onOpen(): void {
     this.modalEl.addClass("webbat-overview-modal");
-    this.render();
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: `${PLUGIN_NAME} tabs` });
+
+    const search = contentEl.createEl("input", {
+      type: "search",
+      cls: "webbat-overview-search",
+      attr: { placeholder: "Search tabs", "aria-label": "Search tabs" },
+    });
+    search.addEventListener("input", () => {
+      this.query = search.value;
+      this.renderList();
+    });
+    this.countEl = contentEl.createEl("p", { cls: "setting-item-description" });
+    this.listEl = contentEl.createDiv({ cls: "webbat-overview-grid" });
+    this.renderList();
+    search.focus();
   }
 
   override onClose(): void {
     this.contentEl.empty();
+    this.listEl = null;
+    this.countEl = null;
   }
 
-  private render(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h2", { text: `${PLUGIN_NAME} tabs` });
-    contentEl.createEl("p", {
-      cls: "setting-item-description",
-      text: `${this.options.tabs.length} open. Click a card to switch to that tab.`,
-    });
-
-    const grid = contentEl.createDiv({ cls: "webbat-overview-grid" });
-    for (const tab of this.options.tabs) {
-      const card = grid.createDiv({ cls: "webbat-overview-card" });
+  private renderList(): void {
+    const list = this.listEl;
+    if (!list) return;
+    const tabs = filterTabs(this.options.tabs, this.query);
+    if (this.countEl) {
+      this.countEl.setText(
+        this.query.trim()
+          ? `${tabs.length} of ${this.options.tabs.length} tabs match "${this.query.trim()}".`
+          : `${this.options.tabs.length} open. Click a card to switch to that tab.`,
+      );
+    }
+    list.empty();
+    if (tabs.length === 0) {
+      list.createEl("p", { cls: "setting-item-description", text: "No tab matches that." });
+      return;
+    }
+    for (const tab of tabs) {
+      const card = list.createDiv({ cls: "webbat-overview-card" });
       if (tab.id === this.options.activeId) card.addClass("is-active");
       if (tab.private) card.addClass("is-private");
 

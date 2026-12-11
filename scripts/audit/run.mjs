@@ -435,7 +435,7 @@ async function main() {
 
   // ------------------------------------------------------------------- plugin
   console.log("\nPlugin");
-  await check("Plugin", "WebBat 0.3.1 loads as a community plugin", async () => {
+  await check("Plugin", "WebBat 0.4.0 loads as a community plugin", async () => {
     const loaded = JSON.parse(
       await app(`JSON.stringify({
         name: ${PLUGIN}.manifest.name,
@@ -445,10 +445,10 @@ async function main() {
       })`),
     );
     assert(loaded.id === "webbat", `id was ${loaded.id}`);
-    assert(loaded.version === "0.3.1", `version was ${loaded.version}`);
+    assert(loaded.version === "0.4.0", `version was ${loaded.version}`);
     return `${loaded.name} ${loaded.version} (id ${loaded.id}, desktop only ${loaded.desktopOnly})`;
   });
-  await check("Plugin", "The Chromium engine starts with the 0.3.1 capabilities", async () => {
+  await check("Plugin", "The Chromium engine starts with the 0.4.0 capabilities", async () => {
     const engine = JSON.parse(
       await app(`JSON.stringify({
         kind: ${PLUGIN}.engine.kind,
@@ -1331,6 +1331,152 @@ async function main() {
     return `${listed.rows} shortcuts listed, ${listed.commands.length} commands registered; docs/${file}`;
   });
 
+  // ------------------------------------------------------------ Chrome parity
+  console.log("\nChrome parity");
+
+  await check("Tab search", "The tab overview filters tabs by title and address", async () => {
+    await app(`(async () => {
+      const view = ${VIEW};
+      await view.newTab('${beta}', false);
+      await view.newTab('${alpha}', false);
+      view.showTabOverview();
+    })()`, 30000);
+    await sleep(700);
+    const total = await app(`document.querySelectorAll('.webbat-overview-card').length`);
+    const typed = await app(`(() => {
+      const input = document.querySelector('.webbat-overview-search');
+      if (!input) return false;
+      input.value = 'beta';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    assert(typed === true, "the tab overview has no search box");
+    await sleep(400);
+    const filtered = JSON.parse(
+      await app(`JSON.stringify({
+        cards: document.querySelectorAll('.webbat-overview-card').length,
+        text: Array.from(document.querySelectorAll('.webbat-overview-card')).map((card) => (card.querySelector('.webbat-overview-title') || {}).textContent + ' ' + (card.querySelector('.webbat-overview-url') || {}).textContent)
+      })`),
+    );
+    assert(filtered.cards > 0 && filtered.cards < total, `${filtered.cards} cards for "beta" out of ${total}`);
+    assert(
+      filtered.text.every((text) => /beta/i.test(text)),
+      `a card that does not match stayed: ${JSON.stringify(filtered.text)}`,
+    );
+    const file = await shot("tab-search.png", ".webbat-overview-modal");
+    await closeModals();
+    return `${filtered.cards} of ${total} tabs matched "beta"; docs/${file}`;
+  });
+
+  await check("Tab mute", "A tab can be muted and unmuted from the strip", async () => {
+    const muted = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const tab = view.getActiveTab();
+        view.toggleMute(tab.id);
+        await new Promise((r) => setTimeout(r, 300));
+        const after = view.getTabs().find((item) => item.id === tab.id);
+        const engine = view.getTabs().length ? ${PLUGIN}.engine : null;
+        return JSON.stringify({ muted: after.muted, icon: document.querySelectorAll('.webbat-tab-sound').length });
+      })()`, 20000),
+    );
+    assert(muted.muted === true, "the tab did not report itself muted");
+    assert(muted.icon >= 1, "the tab strip shows no speaker button");
+    const unmuted = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const tab = view.getActiveTab();
+        view.toggleMute(tab.id);
+        await new Promise((r) => setTimeout(r, 300));
+        return JSON.stringify({ muted: view.getTabs().find((item) => item.id === tab.id).muted });
+      })()`, 20000),
+    );
+    assert(unmuted.muted === false, "the tab stayed muted after a second click");
+    return "muted, speaker shown in the strip, unmuted again";
+  });
+
+  await check("Sleeping tabs", "A background tab can sleep and reloads when it is picked", async () => {
+    const slept = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        await view.newTab('${beta}', false);
+        await new Promise((r) => setTimeout(r, 1200));
+        const tab = view.getTabs().find((item) => item.url === '${beta}');
+        view.sleepTab(tab.id);
+        await new Promise((r) => setTimeout(r, 400));
+        const after = view.getTabs().find((item) => item.id === tab.id);
+        return JSON.stringify({ id: tab.id, sleeping: after.sleeping, url: after.url, title: after.title });
+      })()`, 30000),
+    );
+    assert(slept.sleeping === true, "the tab did not go to sleep");
+    assert(slept.url === beta, `the sleeping tab lost its address: ${slept.url}`);
+    const woke = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        view.activateTab('${slept.id}');
+        await new Promise((r) => setTimeout(r, 2500));
+        const after = view.getTabs().find((item) => item.id === '${slept.id}');
+        return JSON.stringify({ sleeping: after.sleeping, loading: after.loading, title: after.title, url: after.url });
+      })()`, 30000),
+    );
+    assert(woke.sleeping === false, "the tab stayed asleep after it was picked");
+    assert(woke.url === beta, `the woken tab is at ${woke.url}`);
+    return `slept with the address kept, woke and loaded "${woke.title}"`;
+  });
+
+  await check("Save as PDF", "A page is printed to a PDF file in the vault", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('${alpha}'); })()`, 20000);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the page to load" });
+    const saved = await app(`(async () => { const path = await ${VIEW}.savePdf(); return path || ''; })()`, 60000);
+    assert(typeof saved === "string" && saved.endsWith(".pdf"), `savePdf returned ${JSON.stringify(saved)}`);
+    const info = JSON.parse(
+      await app(`(() => {
+        const file = app.vault.getAbstractFileByPath(${JSON.stringify(saved)});
+        return JSON.stringify({ exists: !!file, size: file ? file.stat.size : 0 });
+      })()`),
+    );
+    assert(info.exists === true, `the PDF ${saved} is not in the vault`);
+    assert(info.size > 1000, `the PDF is only ${info.size} bytes`);
+    return `${saved}, ${info.size} bytes`;
+  });
+
+  await check("Task manager", "The task manager lists a process and memory for each tab", async () => {
+    await app(`(async () => { ${VIEW}.showTaskManager(); })()`);
+    await sleep(800);
+    const table = JSON.parse(
+      await app(`JSON.stringify({
+        rows: document.querySelectorAll('.webbat-tasks-table tbody tr').length,
+        cells: Array.from(document.querySelectorAll('.webbat-tasks-table tbody tr')).map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent.trim()))
+      })`),
+    );
+    assert(table.rows >= 2, `the task manager shows ${table.rows} rows`);
+    const pids = table.cells.map((row) => row[1]).filter((pid) => /^[0-9]+$/.test(pid));
+    assert(pids.length >= 1, `no row has a process id: ${JSON.stringify(table.cells)}`);
+    const memory = table.cells.map((row) => row[2]).filter((value) => /[0-9]+ MB/.test(value));
+    assert(memory.length >= 1, `no row has a memory figure: ${JSON.stringify(table.cells)}`);
+    const file = await shot("task-manager.png", ".webbat-tasks-modal");
+    await closeModals();
+    return `${table.rows} rows, pids ${pids.slice(0, 3).join(", ")}, memory ${memory.slice(0, 3).join(", ")}; docs/${file}`;
+  });
+
+  await check("Bookmark manager", "The bookmark manager groups bookmarks by folder", async () => {
+    await app(`(async () => { ${VIEW}.showBookmarksManager(); })()`);
+    await sleep(700);
+    const manager = JSON.parse(
+      await app(`JSON.stringify({
+        folders: Array.from(document.querySelectorAll('.webbat-bm-folder h4')).map((el) => el.textContent.trim()),
+        rows: document.querySelectorAll('.webbat-bm-row').length,
+        renameButtons: document.querySelectorAll('.webbat-bm-actions button').length
+      })`),
+    );
+    assert(manager.folders.length >= 1, "the manager lists no folder");
+    assert(manager.rows >= 1, "the manager lists no bookmark");
+    assert(manager.renameButtons >= 2, "a folder has no rename or delete button");
+    const file = await shot("bookmarks-manager.png", ".webbat-bookmarks-modal");
+    await closeModals();
+    return `folders ${JSON.stringify(manager.folders)}, ${manager.rows} bookmarks; docs/${file}`;
+  });
+
   // ---------------------------------------------------------- console health
   console.log("\nConsole");
   await check("Console", "The plugin logged no errors in the desktop run", async () => {
@@ -1469,7 +1615,7 @@ async function main() {
 
   await check("Screenshots", "A final desktop screenshot of the pane was captured", async () => {
     await sleep(1200);
-    const file = await shot("pane-0.3.1.png");
+    const file = await shot("pane-0.4.0.png");
     return `docs/${file}`;
   });
 }

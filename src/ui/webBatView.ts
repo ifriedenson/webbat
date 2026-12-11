@@ -63,6 +63,9 @@ import { ReadingListModal } from "./readingListModal";
 import { TabOverviewModal } from "./tabOverviewModal";
 import { TabGroupsModal } from "./tabGroupsModal";
 import { ShortcutsModal } from "./shortcutsModal";
+import { TaskManagerModal, type TaskRow } from "./taskManagerModal";
+import { BookmarksModal } from "./bookmarksModal";
+import { sleepCandidates } from "../core/sleep";
 import type { PageHost } from "../engine/engine";
 import type WebBatPlugin from "../main";
 
@@ -81,6 +84,14 @@ interface Tab {
   /** The user asked for night mode on this page, whatever the global switch says. */
   dark: boolean;
   reader: boolean;
+  /** The page is playing audio right now. */
+  audible: boolean;
+  /** The user muted this tab. */
+  muted: boolean;
+  /** The page was unloaded to save memory; it reloads when the tab is picked. */
+  sleeping: boolean;
+  /** When the tab was last the active one, for the sleep timer. */
+  lastActive: number;
 }
 
 interface TabRefs {
@@ -135,6 +146,8 @@ export class WebBatView extends ItemView {
   private bookmarksBarVisible: boolean | null = null;
   /** Whether the start page was on screen at the last render. */
   private startShown = false;
+  /** Checks once a minute whether a background tab should sleep. */
+  private sleepTimer: number | null = null;
   /** The tab whose page asked for full screen, if any. */
   private fullscreenTab: string | null = null;
   private notedFullscreen = false;
@@ -182,6 +195,7 @@ export class WebBatView extends ItemView {
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.queueSync()));
     this.registerEvent(this.app.workspace.on("layout-change", () => this.queueSync()));
     this.registerInterval(window.setInterval(() => this.syncBounds(), 1200));
+    this.sleepTimer = window.setInterval(() => this.sleepIdleTabs(), 60000);
     if (this.scope) {
       this.scope.register(["Mod"], "f", () => {
         this.openFind();
@@ -217,6 +231,8 @@ export class WebBatView extends ItemView {
   }
 
   override async onClose(): Promise<void> {
+    if (this.sleepTimer !== null) window.clearInterval(this.sleepTimer);
+    this.sleepTimer = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.resizeObserver?.disconnect();
@@ -243,6 +259,9 @@ export class WebBatView extends ItemView {
       private: tab.private,
       dark: tab.dark,
       reader: tab.reader,
+      audible: tab.audible,
+      muted: tab.muted,
+      sleeping: tab.sleeping,
     }));
   }
 
@@ -495,6 +514,31 @@ export class WebBatView extends ItemView {
         dot.setText("\u25cf");
       }
 
+      if (tab.sleeping) {
+        root.addClass("is-sleeping");
+        const zzz = root.createSpan({
+          cls: "webbat-tab-flag",
+          attr: { title: "Asleep: the page is unloaded and reloads when you pick the tab", "aria-label": "Tab asleep" },
+        });
+        setIcon(zzz, "moon");
+      }
+      if (tab.audible || tab.muted) {
+        const sound = root.createEl("button", {
+          cls: "webbat-tab-sound",
+          attr: {
+            type: "button",
+            "aria-label": tab.muted ? "Unmute tab" : "Mute tab",
+            title: tab.muted ? "Muted — click to unmute" : "Playing audio — click to mute",
+          },
+        });
+        setIcon(sound, tab.muted ? "volume-x" : "volume-2");
+        sound.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.toggleMute(tab.id);
+        });
+      }
+
       const title = root.createSpan({ cls: "webbat-tab-title", text: tabLabel(tab.title, tab.url) });
       if (tab.dark) {
         const moon = root.createSpan({ cls: "webbat-tab-flag", attr: { title: "Night mode on for this page", "aria-label": "Night mode on" } });
@@ -637,6 +681,10 @@ export class WebBatView extends ItemView {
       private: privateTab,
       dark: explicitDark,
       reader: false,
+      audible: false,
+      muted: false,
+      sleeping: false,
+      lastActive: Date.now(),
     };
     this.tabs.push(tab);
     if (tab.pinned) this.tabs.splice(0, this.tabs.length, ...orderTabs(this.tabs));
@@ -685,8 +733,11 @@ export class WebBatView extends ItemView {
   }
 
   activateTab(id: string): void {
-    if (!this.tabs.some((tab) => tab.id === id)) return;
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab) return;
     this.activeId = id;
+    tab.lastActive = Date.now();
+    if (tab.sleeping) this.wakeTab(tab);
     this.renderTabs();
     this.renderToolbar();
     this.queueSync();
@@ -827,6 +878,20 @@ export class WebBatView extends ItemView {
           await this.duplicateActiveTab();
         }),
     );
+    menu.addItem((item) =>
+      item
+        .setTitle(tab.muted ? "Unmute tab" : "Mute tab")
+        .setIcon(tab.muted ? "volume-x" : "volume-2")
+        .onClick(() => this.toggleMute(id)),
+    );
+    if (id !== this.activeId && !tab.sleeping) {
+      menu.addItem((item) =>
+        item
+          .setTitle("Put this tab to sleep")
+          .setIcon("moon")
+          .onClick(() => this.sleepTab(id)),
+      );
+    }
     menu.addItem((item) =>
       item
         .setTitle(tab.pinned ? "Unpin tab" : "Pin tab")
@@ -1521,6 +1586,126 @@ export class WebBatView extends ItemView {
     new ShortcutsModal(this.app).open();
   }
 
+  // ------------------------------------------- mute, sleep, PDF and the tasks
+
+  /** Mute or unmute one tab's audio. */
+  toggleMute(id: string): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    const host = tab ? this.hosts.get(id) : null;
+    if (!tab || !host) return;
+    tab.muted = host.setMuted(!tab.muted);
+    if (!tab.muted) tab.audible = false;
+    this.renderTabs();
+    new Notice(`${PLUGIN_NAME}: ${tab.muted ? "muted" : "unmuted"} this tab.`);
+  }
+
+  /**
+   * Unload a background tab and keep its place in the strip.
+   *
+   * Chromium's own freezing API is not exposed to a plugin, so this is the
+   * honest version: the page is destroyed, the tab keeps its address, and the
+   * page loads again when the tab is picked. A private tab is never kept.
+   */
+  sleepTab(id: string): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab || tab.sleeping || tab.id === this.activeId) return;
+    const host = this.hosts.get(id);
+    host?.destroy();
+    this.hosts.delete(id);
+    this.lastFilled.delete(id);
+    this.lastRecordedUrl.delete(id);
+    tab.sleeping = true;
+    tab.audible = false;
+    tab.loading = false;
+    this.renderTabs();
+    this.queueSync();
+  }
+
+  /** Bring a sleeping tab back: a fresh page host, then the same address. */
+  private wakeTab(tab: Tab): void {
+    const engine = this.plugin.engine;
+    if (!engine || this.hosts.has(tab.id)) return;
+    const rules = this.plugin.rulesForUrl(tab.url);
+    const host = engine.createHost(tab.id, {
+      ...this.plugin.hostOptions(tab.private),
+      dark: tab.dark || rules.dark || this.plugin.settings.darkPages,
+      rules,
+    });
+    if (!host) return;
+    host.attach(this.viewportEl);
+    host.setZoom(tab.zoom);
+    this.hosts.set(tab.id, host);
+    tab.sleeping = false;
+    tab.loading = true;
+    if (tab.url && tab.url !== START_URL) host.load(tab.url);
+    this.renderTabs();
+    this.queueSync();
+  }
+
+  /** Called once a minute: sleep the tabs the setting says are idle. */
+  sleepIdleTabs(): void {
+    const minutes = this.plugin.settings.sleepMinutes;
+    if (!minutes || minutes <= 0) return;
+    const ids = sleepCandidates(this.tabs, this.activeId, Date.now(), minutes);
+    for (const id of ids) this.sleepTab(id);
+  }
+
+  /** Chromium's print-to-PDF, written into the vault as a real PDF. */
+  async savePdf(): Promise<string | null> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return null;
+    }
+    const data = await host.printToPDF();
+    if (!data) {
+      new Notice(`${PLUGIN_NAME}: this engine could not print the page.`);
+      return null;
+    }
+    const folder = this.plugin.settings.captureFolder;
+    await this.ensureFolder(folder);
+    const label = sanitizeFilename(hostKey(tab.url) || "page");
+    const stamp = dateStamp(new Date());
+    const base = normalizePath(folder ? `${folder}/${stamp} ${label}` : `${stamp} ${label}`);
+    let path = `${base}.pdf`;
+    for (let index = 2; this.app.vault.getAbstractFileByPath(path); index++) {
+      path = `${base} ${index}.pdf`;
+    }
+    const file = await this.app.vault.createBinary(path, base64Bytes(data));
+    new Notice(`${PLUGIN_NAME}: saved the page as ${file.path}`);
+    return file.path;
+  }
+
+  /** Per-tab process id, memory and CPU, as Electron reports them. */
+  showTaskManager(): void {
+    const metrics = this.plugin.engine?.metrics() ?? [];
+    const byHost = new Map(metrics.map((row) => [row.hostId, row]));
+    const rows: TaskRow[] = this.tabs.map((tab) => {
+      const metric = byHost.get(tab.id);
+      return {
+        id: tab.id,
+        title: tab.title,
+        url: tab.url,
+        pid: metric?.pid ?? 0,
+        memory: metric?.memory ?? 0,
+        cpu: metric?.cpu ?? 0,
+        sleeping: tab.sleeping,
+        active: tab.id === this.activeId,
+      };
+    });
+    new TaskManagerModal(this.app, rows, (id) => this.sleepTab(id)).open();
+  }
+
+  showBookmarksManager(): void {
+    new BookmarksModal(this.app, this.plugin, (url) => void this.navigate(url)).open();
+  }
+
+  showTabSearch(): void {
+    this.showTabOverview();
+  }
+
+
   /**
    * Switch to a saved group: the unpinned tabs make way for the group's pages.
    * Pinned tabs stay, as they do in Safari.
@@ -1780,6 +1965,15 @@ export class WebBatView extends ItemView {
     );
     menu.addItem((item) => item.setTitle("History").setIcon("history").onClick(() => this.showHistory()));
     menu.addItem((item) => item.setTitle("Downloads").setIcon("download").onClick(() => this.showDownloads()));
+    menu.addItem((item) =>
+      item.setTitle("Save this page as PDF").setIcon("file-down").onClick(() => void this.savePdf()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Bookmark manager").setIcon("bookmark").onClick(() => this.showBookmarksManager()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Task manager").setIcon("activity").onClick(() => this.showTaskManager()),
+    );
     menu.addSeparator();
     menu.addItem((item) =>
       item
@@ -1966,6 +2160,10 @@ export class WebBatView extends ItemView {
       case "zoom":
         tab.zoom = event.zoom;
         break;
+      case "audible":
+        tab.audible = event.audible;
+        this.renderTabs();
+        return;
       case "fullscreen":
         this.setPageFullscreen(event.on ? tab.id : null);
         return;

@@ -94,6 +94,12 @@ export interface TabInfo {
   private: boolean;
   dark: boolean;
   reader: boolean;
+  /** The page is playing audio right now. */
+  audible: boolean;
+  /** The user muted this tab. */
+  muted: boolean;
+  /** The page was unloaded to save memory; it reloads when the tab is picked. */
+  sleeping: boolean;
 }
 
 /** What the page said under the pointer when it was right-clicked. */
@@ -126,6 +132,7 @@ export type EngineEvent =
   | { type: "popup"; hostId: string; url: string }
   | { type: "crashed"; hostId: string; reason: string }
   | { type: "zoom"; hostId: string; zoom: number }
+  | { type: "audible"; hostId: string; audible: boolean }
   | { type: "fullscreen"; hostId: string; on: boolean }
   | { type: "dark"; hostId: string; on: boolean }
   | { type: "reader"; hostId: string; on: boolean }

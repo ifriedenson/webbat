@@ -4,12 +4,15 @@ import { describe, it } from "node:test";
 import {
   ROOT_FOLDER,
   addBookmark,
+  deleteFolder,
   filterBookmarks,
+  folderCounts,
   foldersOf,
   groupByFolder,
   hasBookmark,
   normalizeFolder,
   removeBookmark,
+  renameFolder,
   sanitizeBookmarks,
 } from "../src/core/bookmarks";
 import type { BookmarkEntry } from "../src/types";
@@ -165,5 +168,90 @@ describe("sanitizeBookmarks", () => {
     const [row] = sanitizeBookmarks([{ url: "https://a.example/" }]);
     assert.equal(row.folder, ROOT_FOLDER);
     assert.equal(typeof row.addedAt, "number");
+  });
+});
+
+describe("renameFolder", () => {
+  const list = [
+    bookmark("https://a.example/", "A", "Work"),
+    bookmark("https://b.example/", "B", "Work"),
+    bookmark("https://c.example/", "C", "Reading"),
+    bookmark("https://d.example/", "D", ROOT_FOLDER),
+  ];
+
+  it("renames every bookmark in the folder", () => {
+    const next = renameFolder(list, "Work", "Office");
+    assert.deepEqual(
+      next.filter((entry) => entry.folder === "Office").map((entry) => entry.url),
+      ["https://a.example/", "https://b.example/"],
+    );
+    assert.equal(next.some((entry) => entry.folder === "Work"), false);
+  });
+
+  it("merges into a folder that already has the name", () => {
+    const next = renameFolder(list, "Work", "Reading");
+    assert.equal(next.filter((entry) => entry.folder === "Reading").length, 3);
+  });
+
+  it("drops a page that already sits in the target folder", () => {
+    const withDuplicate = [
+      bookmark("https://a.example/", "A", "Work"),
+      bookmark("https://a.example/", "A again", "Reading"),
+    ];
+    const next = renameFolder(withDuplicate, "Work", "Reading");
+    assert.equal(next.length, 1);
+    assert.equal(next[0].folder, "Reading");
+  });
+
+  it("ignores an empty name, the root folder and a no-op rename", () => {
+    assert.deepEqual(renameFolder(list, "Work", "  "), list);
+    assert.deepEqual(renameFolder(list, ROOT_FOLDER, "Elsewhere"), list);
+    assert.deepEqual(renameFolder(list, "Work", "Work"), list);
+  });
+
+  it("does not mutate the input", () => {
+    const copy = list.map((entry) => ({ ...entry }));
+    renameFolder(list, "Work", "Office");
+    assert.deepEqual(list, copy);
+  });
+});
+
+describe("deleteFolder", () => {
+  const list = [
+    bookmark("https://a.example/", "A", "Work"),
+    bookmark("https://b.example/", "B", "Reading"),
+  ];
+
+  it("moves the folder's bookmarks to the root folder", () => {
+    const next = deleteFolder(list, "Work");
+    assert.equal(next.length, 2);
+    const moved = next.find((entry) => entry.url === "https://a.example/");
+    const kept = next.find((entry) => entry.url === "https://b.example/");
+    assert.equal(moved?.folder, ROOT_FOLDER);
+    assert.equal(kept?.folder, "Reading");
+  });
+
+  it("ignores the root folder", () => {
+    assert.deepEqual(deleteFolder(list, ROOT_FOLDER), list);
+  });
+});
+
+describe("folderCounts", () => {
+  it("lists the root folder first, then the rest by name", () => {
+    const counts = folderCounts([
+      bookmark("https://a.example/", "A", "Work"),
+      bookmark("https://b.example/", "B", "Reading"),
+      bookmark("https://c.example/", "C", "Work"),
+      bookmark("https://d.example/", "D", ROOT_FOLDER),
+    ]);
+    assert.deepEqual(counts, [
+      { folder: ROOT_FOLDER, count: 1 },
+      { folder: "Reading", count: 1 },
+      { folder: "Work", count: 2 },
+    ]);
+  });
+
+  it("returns nothing for an empty list", () => {
+    assert.deepEqual(folderCounts([]), []);
   });
 });

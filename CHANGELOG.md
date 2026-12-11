@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+The features Chrome has that WebBat did not, and the last gaps against Firefox and Safari. The full
+comparison is in [docs/chrome-parity.md](docs/chrome-parity.md); the Firefox and Safari pages were
+updated where a row moved.
+
+### Added
+
+- Tab search: a filter over the tab overview, matching titles and addresses.
+- Tab mute: a speaker button on the tab and a Mute item in the tab menu, driven by Chromium's own
+  audio state.
+- Sleeping tabs: a background tab can be unloaded and reloads when you pick it, by hand or after a
+  set number of idle minutes (off by default). Pinned, private and playing tabs never sleep.
+- Save the page as a PDF into the vault, through Chromium's own print-to-PDF.
+- Task manager: a process id, memory and CPU for each tab, from Electron's process metrics, with a
+  sleep button per row.
+- Bookmark manager: every bookmark grouped by folder, with folder rename and delete and bookmark
+  delete.
+
+### Changed
+
+- The tab overview has a search box, so it is also Chrome's tab search.
+- The site settings dialog shows a saved zoom and can reset it.
+
 ## 0.3.1
 
 The features Safari has that WebBat did not. The full comparison is in

@@ -97,6 +97,64 @@ export function foldersOf(list: BookmarkEntry[]): string[] {
   return [...seen];
 }
 
+/**
+ * Rename a folder, merging into one that already has that name.
+ *
+ * The root folder cannot be renamed and an empty name is ignored: a folder
+ * with no name would be the root, and a rename to it would silently move every
+ * bookmark there. A URL that already sits in the target folder is dropped from
+ * the move, so the list never holds the same page twice.
+ */
+export function renameFolder(all: BookmarkEntry[], from: string, to: string): BookmarkEntry[] {
+  const source = normalizeFolder(from);
+  const target = normalizeFolder(to);
+  if (source === ROOT_FOLDER || target === ROOT_FOLDER || source === target) return all.slice();
+  const alreadyThere = new Set(
+    all
+      .filter((entry) => normalizeFolder(entry.folder ?? ROOT_FOLDER) === target)
+      .map((entry) => entry.url),
+  );
+  const out: BookmarkEntry[] = [];
+  for (const entry of all) {
+    if (normalizeFolder(entry.folder ?? ROOT_FOLDER) !== source) {
+      out.push(entry);
+      continue;
+    }
+    if (alreadyThere.has(entry.url)) continue;
+    out.push({ ...entry, folder: target });
+  }
+  return out;
+}
+
+/**
+ * Delete a folder by moving its bookmarks to the root folder.
+ *
+ * Deleting the pages as well would be a data loss the user did not ask for:
+ * Chrome asks what to do with the contents, and the pane keeps them.
+ */
+export function deleteFolder(all: BookmarkEntry[], folder: string): BookmarkEntry[] {
+  const name = normalizeFolder(folder);
+  if (name === ROOT_FOLDER) return all.slice();
+  return all.map((entry) =>
+    normalizeFolder(entry.folder ?? ROOT_FOLDER) === name ? { ...entry, folder: ROOT_FOLDER } : entry,
+  );
+}
+
+/** How many bookmarks each folder holds, root first, then by name. */
+export function folderCounts(all: BookmarkEntry[]): Array<{ folder: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const entry of all) {
+    const name = normalizeFolder(entry.folder ?? ROOT_FOLDER);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const names = [...counts.keys()].sort((a, b) => {
+    if (a === ROOT_FOLDER) return -1;
+    if (b === ROOT_FOLDER) return 1;
+    return a.localeCompare(b);
+  });
+  return names.map((folder) => ({ folder, count: counts.get(folder) ?? 0 }));
+}
+
 /** Drop malformed rows from persisted data. */
 export function sanitizeBookmarks(raw: unknown): BookmarkEntry[] {
   if (!Array.isArray(raw)) return [];

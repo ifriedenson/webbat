@@ -77,7 +77,8 @@ type BridgeEvent = EngineEvent extends infer Event
 /** Answers that carry a payload back to one waiting promise. */
 type BridgeReply =
   | { type: "capture"; hostId: number; token: number; png: string | null }
-  | { type: "source"; hostId: number; token: number; html: string | null };
+  | { type: "source"; hostId: number; token: number; html: string | null }
+  | { type: "pdf"; hostId: number; token: number; data: string | null };
 
 type BridgeInbound = BridgeEvent | BridgeReply;
 
@@ -171,6 +172,15 @@ class ChromiumHost implements PageHost {
   capture(): Promise<string | null> {
     return this.engine.requestCapture(this.hostId);
   }
+  printToPDF(): Promise<string | null> {
+    return this.engine.requestPdf(this.hostId);
+  }
+  setMuted(on: boolean): boolean {
+    return this.engine.call("setMuted", this.hostId, on) === true;
+  }
+  isMuted(): boolean {
+    return this.engine.call("isMuted", this.hostId) === true;
+  }
   reader(options?: ReaderOptions): void {
     this.engine.call("reader", this.hostId, options ?? {});
   }
@@ -235,6 +245,7 @@ export class ChromiumEngine implements BrowserEngine {
   private readonly pending = new Map<number, PendingSnapshot>();
   private readonly pendingCapture = new Map<number, PendingText>();
   private readonly pendingSource = new Map<number, PendingText>();
+  private readonly pendingPdf = new Map<number, PendingText>();
   private timer: number | null = null;
   private token = 0;
   private disposed = false;
@@ -365,8 +376,25 @@ export class ChromiumEngine implements BrowserEngine {
     return this.requestText("source", this.pendingSource, hostId, 15000);
   }
 
+  requestPdf(hostId: number): Promise<string | null> {
+    return this.requestText("pdf", this.pendingPdf, hostId, 30000);
+  }
+
+  /** Per-tab process metrics, as the bridge reads them from Electron. */
+  metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }> {
+    const rows = this.call("metrics");
+    if (!Array.isArray(rows)) return [];
+    const out: Array<{ hostId: string; pid: number; memory: number; cpu: number }> = [];
+    for (const row of rows as Array<{ hostId: number; pid: number; memory: number; cpu: number }>) {
+      const host = this.byNumeric.get(row.hostId);
+      if (!host) continue;
+      out.push({ hostId: host.id, pid: row.pid, memory: row.memory, cpu: row.cpu });
+    }
+    return out;
+  }
+
   private requestText(
-    method: "capture" | "source",
+    method: "capture" | "source" | "pdf",
     waiting: Map<number, PendingText>,
     hostId: number,
     timeoutMs: number,
@@ -401,13 +429,14 @@ export class ChromiumEngine implements BrowserEngine {
       }
       return;
     }
-    if (raw.type === "capture" || raw.type === "source") {
-      const waiting = raw.type === "capture" ? this.pendingCapture.get(raw.token) : this.pendingSource.get(raw.token);
+    if (raw.type === "capture" || raw.type === "source" || raw.type === "pdf") {
+      const map =
+        raw.type === "capture" ? this.pendingCapture : raw.type === "source" ? this.pendingSource : this.pendingPdf;
+      const waiting = map.get(raw.token);
       if (waiting) {
         window.clearTimeout(waiting.timer);
-        if (raw.type === "capture") this.pendingCapture.delete(raw.token);
-        else this.pendingSource.delete(raw.token);
-        waiting.resolve(raw.type === "capture" ? raw.png : raw.html);
+        map.delete(raw.token);
+        waiting.resolve(raw.type === "capture" ? raw.png : raw.type === "source" ? raw.html : raw.data);
       }
       return;
     }
@@ -528,9 +557,14 @@ export class ChromiumEngine implements BrowserEngine {
       window.clearTimeout(waiting.timer);
       waiting.resolve(null);
     }
+    for (const waiting of this.pendingPdf.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(null);
+    }
     this.pending.clear();
     this.pendingCapture.clear();
     this.pendingSource.clear();
+    this.pendingPdf.clear();
     for (const host of this.hosts.values()) host.destroy();
     this.hosts.clear();
     this.byNumeric.clear();

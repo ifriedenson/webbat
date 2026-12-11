@@ -55,6 +55,8 @@ export interface WebBatSettings {
   readerFontSize: number;
   /** Reader mode column width in pixels. */
   readerWidth: number;
+  /** Minutes a background tab may sit idle before it sleeps. 0 keeps it loaded. */
+  sleepMinutes: number;
 }
 
 export const DEFAULT_SETTINGS: WebBatSettings = {
@@ -83,6 +85,7 @@ export const DEFAULT_SETTINGS: WebBatSettings = {
   tabGroups: [],
   readerFontSize: 19,
   readerWidth: 672,
+  sleepMinutes: 0,
 };
 
 export class WebBatSettingTab extends PluginSettingTab {
@@ -356,6 +359,21 @@ export class WebBatSettingTab extends PluginSettingTab {
     });
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Engine`).setHeading();
+    new Setting(containerEl)
+      .setName("Sleep background tabs")
+      .setDesc(
+        "After this many minutes in the background, a tab is unloaded to save memory and reloads when you pick it. 0 keeps every page loaded. Pinned, private and playing tabs never sleep.",
+      )
+      .addSlider((slider) =>
+        slider
+          .setLimits(0, 120, 5)
+          .setValue(this.plugin.settings.sleepMinutes)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.sleepMinutes = value;
+            await this.plugin.saveSettings();
+          }),
+      );
     new Setting(containerEl)
       .setName("Default zoom")
       .setDesc("Zoom factor for new tabs (0.4 to 3).")

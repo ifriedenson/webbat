@@ -48,6 +48,11 @@ export interface PageHost {
   source(): Promise<string | null>;
   /** A PNG of the visible page, base64 encoded, or null. */
   capture(): Promise<string | null>;
+  /** Chromium's print-to-PDF, base64 encoded, or null. */
+  printToPDF(): Promise<string | null>;
+  /** Mute or unmute this page's audio. Returns the state the engine applied. */
+  setMuted(on: boolean): boolean;
+  isMuted(): boolean;
   /** Turn reader mode on or off. The engine reports the result with a "reader" event. */
   reader(options?: ReaderOptions): void;
   setDark(on: boolean): void;
@@ -84,6 +89,8 @@ export interface BrowserEngine {
   answerPermission(requestId: number, granted: boolean): void;
   /** Push the per-host rules to the shared session. */
   setSiteRules(rules: Record<string, SiteRules>): void;
+  /** One row per live page: process id, memory in MB and CPU percent. */
+  metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }>;
   /** Turn remembered logins on or off for new page loads. */
   setRememberLogins(on: boolean): void;
   dispose(): void;

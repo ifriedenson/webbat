@@ -913,3 +913,139 @@ input.webbat-start-input {
   border-radius: var(--radius-s);
   padding: 1px 5px;
 }
+
+/* Tab audio and sleeping. */
+.webbat-tab-sound {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: 0 0 18px;
+}
+
+.webbat-tab-sound:hover {
+  color: var(--text-normal);
+}
+
+.webbat-tab.is-sleeping .webbat-tab-title {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+/* Tab search. */
+.webbat-overview-search {
+  width: 100%;
+  margin: 8px 0 4px;
+}
+
+/* Task manager. */
+.webbat-tasks-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+.webbat-tasks-table th,
+.webbat-tasks-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small);
+}
+
+.webbat-tasks-table tr.is-active td {
+  background: var(--background-primary-alt);
+}
+
+.webbat-tasks-page {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 320px;
+}
+
+.webbat-tasks-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-tasks-url {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Bookmark manager. */
+.webbat-bm-folder {
+  margin-top: 14px;
+}
+
+.webbat-bm-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.webbat-bm-head h4 {
+  margin: 0;
+}
+
+.webbat-bm-count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.webbat-bm-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.webbat-bm-rename {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.webbat-bm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-bm-title {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-normal);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+}
+
+.webbat-bm-title:hover {
+  color: var(--text-accent);
+}
+
+.webbat-bm-url {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}

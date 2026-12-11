@@ -476,6 +476,20 @@ export default class WebBatPlugin extends Plugin {
       [{ modifiers: ["Mod", "Shift"], key: "g" }],
     );
     viewCommand("shortcuts", `${PLUGIN_NAME}: keyboard shortcuts`, (view) => view.showShortcuts());
+    viewCommand("tab-search", `${PLUGIN_NAME}: search tabs`, (view) => view.showTabSearch());
+    viewCommand("save-pdf", `${PLUGIN_NAME}: save this page as PDF`, (view) => void view.savePdf());
+    viewCommand("task-manager", `${PLUGIN_NAME}: task manager`, (view) => view.showTaskManager());
+    viewCommand("bookmark-manager", `${PLUGIN_NAME}: bookmark manager`, (view) =>
+      view.showBookmarksManager(),
+    );
+    viewCommand("mute-tab", `${PLUGIN_NAME}: mute or unmute this tab`, (view) => {
+      const tab = view.getActiveTab();
+      if (tab) view.toggleMute(tab.id);
+    });
+    viewCommand("sleep-tab", `${PLUGIN_NAME}: put this tab to sleep`, (view) => {
+      const tab = view.getActiveTab();
+      if (tab) view.sleepTab(tab.id);
+    });
     viewCommand("bookmarks", `${PLUGIN_NAME}: show bookmarks`, (view) => view.showBookmarks());
     viewCommand("bookmarks-bar", `${PLUGIN_NAME}: show or hide the bookmarks bar`, (view) =>
       view.toggleBookmarksBar(),
@@ -564,6 +578,10 @@ export default class WebBatPlugin extends Plugin {
       typeof merged.readerFontSize === "number" && Number.isFinite(merged.readerFontSize)
         ? Math.min(28, Math.max(14, Math.round(merged.readerFontSize)))
         : DEFAULT_SETTINGS.readerFontSize;
+    merged.sleepMinutes =
+      typeof merged.sleepMinutes === "number" && Number.isFinite(merged.sleepMinutes)
+        ? Math.min(240, Math.max(0, Math.round(merged.sleepMinutes)))
+        : 0;
     merged.readerWidth =
       typeof merged.readerWidth === "number" && Number.isFinite(merged.readerWidth)
         ? Math.min(1000, Math.max(420, Math.round(merged.readerWidth)))

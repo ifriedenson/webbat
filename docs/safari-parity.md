@@ -42,10 +42,11 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Reopen the last session | Yes | Added in 0.3.0 |
 | Tab overview: a grid of the open tabs | Yes | Added in 0.3.1 |
 | Tab groups: save the open tabs under a name and reopen them | Yes, a saved list of URLs | Added in 0.3.1 |
-| Tab search | No | Later: the tab strip is a row in a pane, and the tab overview is the searchable view for now |
+| Tab search | Yes, a filter over the tab overview | Added in 0.4.0 |
 | Close all other tabs | No | Later: a menu item and a loop, once the tab menu has a second level |
 | Tear a tab out into its own window | No | Later: Electron windowing from a plugin renderer is fragile |
-| Tab audio indicator and mute | No | Later: the pane has no media session UI yet |
+| Tab audio indicator and mute | Yes, a speaker button on the tab | Added in 0.4.0 |
+| Sleep a background tab | Yes, the page is unloaded and reloads when picked | Added in 0.4.0: Chromium's freezing API is not exposed to a plugin, so this is the honest version |
 | Compact tab bar | No | Cannot: the pane draws its own strip, and Obsidian owns the window chrome |
 | **Reading list** | | |
 | Save a page to the reading list | Yes | Added in 0.3.1 |
@@ -134,6 +135,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Strong password suggestions | No | Cannot: the suggestion comes from the keychain |
 | Verification codes from Messages | No | Cannot: no access to the operating system's messages |
 | **PDF viewing** | | |
+| Save the page as a PDF | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | The viewer's own zoom, page and rotate controls | Yes, Chromium's | Added in 0.3.0 |
 | Annotate a PDF | No | Later |
@@ -160,6 +162,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Picture in Picture | No | Later: Chromium's PiP needs a window the plugin cannot create |
 | Media controls in the pane | No | Later: no media session UI yet |
 | Autoplay blocking | Yes, per site | Added in 0.3.0 |
+| **Processes** | | |
+| A process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Safari's Activity Monitor |
 | **Out of reach** | | |
 | The WebKit engine | No | Cannot: Electron has one engine, Chromium, and no way to swap it |
 | Safari extensions | No | Cannot: Chromium's extension APIs are not exposed to a plugin renderer |

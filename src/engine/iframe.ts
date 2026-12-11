@@ -118,6 +118,17 @@ class FrameHost implements PageHost {
   reader(_options?: ReaderOptions): void {
     // Reader mode rewrites the page; a cross-origin frame cannot be reached.
   }
+  printToPDF(): Promise<string | null> {
+    // A frame is part of Obsidian's own surface, so there is no page to print.
+    return Promise.resolve(null);
+  }
+  setMuted(_on: boolean): boolean {
+    // The frame shares Obsidian's renderer; muting it would mute the app.
+    return false;
+  }
+  isMuted(): boolean {
+    return false;
+  }
   setDark(on: boolean): void {
     // A CSS filter on the frame element works whatever the page allows.
     this.dark = on;
@@ -173,6 +184,11 @@ export class FrameEngine implements BrowserEngine {
 
   versions(): { electron: string; chromium: string } {
     return { electron: "unavailable", chromium: "unavailable" };
+  }
+
+  metrics(): Array<{ hostId: string; pid: number; memory: number; cpu: number }> {
+    // A frame has no process of its own to report.
+    return [];
   }
 
   createHost(id: string): PageHost {

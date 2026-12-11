@@ -34,10 +34,11 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Pin a tab to the front of the strip | Yes | Added in 0.3.0 |
 | Duplicate a tab | Yes | Added in 0.3.0 |
 | Reopen the last session | Yes | Added in 0.3.0 |
-| Tab groups | No | Later: needs a sidebar and a saved group model, which is its own release |
-| Tab search | No | Later: the tab strip is a row in a pane, not a full toolbar |
+| Tab groups | Yes, a saved list of URLs | Added in 0.3.1 |
+| Tab search | Yes, a filter over the tab overview | Added in 0.4.0 |
 | Tear a tab out into its own window | No | Later: Electron windowing from a plugin renderer is fragile |
-| Tab audio indicator and mute | No | Later |
+| Tab audio indicator and mute | Yes, a speaker button on the tab | Added in 0.4.0 |
+| Sleep a background tab | Yes, the page is unloaded and reloads when picked | Added in 0.4.0: Chromium's freezing API is not exposed to a plugin, so this is the honest version |
 | Container tabs | No | Cannot: containers are a Firefox feature; Chromium has no equivalent to map onto |
 | **Navigation** | | |
 | Back and forward | Yes | Added in 0.3.0 |
@@ -49,7 +50,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Suggestions from local history and bookmarks | Yes | Added in 0.3.0 |
 | Search-engine suggestions while typing | Yes, opt-in | Added in 0.3.0: off by default, DuckDuckGo only. It sends the half-typed query to the search engine, so it is a choice, not a default |
 | History with search | Yes | Added in 0.3.0 |
-| Bookmarks with folders | Yes | Added in 0.3.0 |
+| Bookmarks with folders | Yes, with a manager | Added in 0.3.0; the manager, with folder rename and delete, in 0.4.0 |
 | Bookmarks bar | Yes | Added in 0.3.0 |
 | Proxy settings | No | Cannot: Chromium policy in the host app, not reachable from a plugin renderer |
 | DNS-over-HTTPS settings | No | Cannot, same reason |
@@ -113,11 +114,14 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Copy the page text as Markdown | Yes | Added in 0.3.0 |
 | Send the page to a note | Yes | Added in 0.3.0 |
 | **PDF and images** | | |
+| Save the page as a PDF | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | View an image in the tab | Yes | Added in 0.3.0 |
 | Annotate a PDF | No | Later |
 | Fill a PDF form | No | Later |
 | The full PDF.js interface | No | Cannot: Chromium's viewer is not PDF.js, and a plugin cannot replace it |
+| **Processes** | | |
+| Task manager: a process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Firefox's full about:processes list |
 | **Out of reach** | | |
 | The Gecko engine | No | Cannot: Electron has one engine, Chromium, and no way to swap it |
 | Add-ons from addons.mozilla.org | No | Cannot: a Chromium page cannot run Firefox extensions |

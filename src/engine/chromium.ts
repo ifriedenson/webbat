@@ -176,6 +176,12 @@ class ChromiumHost implements PageHost {
   getZoom(): number {
     return this.zoom;
   }
+  setTextZoom(percent: number): number {
+    return Number(this.engine.call("setTextZoom", this.hostId, percent) ?? 100);
+  }
+  setPinch(scale: number): number {
+    return Number(this.engine.call("setPinch", this.hostId, scale) ?? 1);
+  }
   find(text: string, forward: boolean, findNext: boolean): void {
     this.engine.call("find", this.hostId, text, forward, findNext);
   }

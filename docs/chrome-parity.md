@@ -60,7 +60,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Back, forward, reload, hard reload, stop | Yes | Added in 0.3.0 |
 | Open a link in a new tab or a background tab | Yes, from the page menu | Added in 0.5.0 |
 | A loading and error page in the pane | Yes, with a retry | Added in 0.5.0 |
-| Quick site search (type a site, then Tab) | No | Cannot: it needs a per-site search template the plugin cannot know; the address bar searches the web instead |
+| Quick site search (type a site, then Tab) | Yes: a site chip, then the words search inside that site | Added in 0.6.0: the templates are a list in settings, `site url-with-{query}` per line |
 | Search tabs from the address bar | Yes, through the tab overview filter | Added in 0.4.0 |
 | **History** | | |
 | Record visits | Yes | Added in 0.3.0 |
@@ -99,8 +99,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Zoom** | | |
 | Zoom in, zoom out, reset | Yes, 40 %–300 % | Added in 0.3.0 |
 | Zoom remembered per site | Yes | Added in 0.3.1 |
-| Text-only zoom | No | Cannot: Chromium's zoom scales the whole page; there is no text-only zoom to call |
-| Pinch to zoom on a trackpad | No | Cannot: the native page view does not deliver Obsidian's gesture events |
+| Text-only zoom | Yes, 80 %–200 %, words grow and the column keeps its width | Added in 0.6.0 |
+| Pinch to zoom on a trackpad | Yes, Chromium's visual viewport zoom, 100 %–500 % | Added in 0.6.0: the page is not laid out again, so its width stays |
 | **Reader mode** | | |
 | Reader mode | Yes: an article extraction over the page's own DOM, with themes, text size and an automatic mode | Added in 0.3.0; themes and the automatic mode in 0.5.0. Chrome has no reader mode at all; this follows Firefox and Safari |
 | Reader text size and column width | Yes | Added in 0.3.1 |
@@ -126,8 +126,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Extensions** | | |
 | Install an extension from the Web Store | No | Cannot: Chromium's extension APIs are not exposed to a plugin renderer |
 | **Profiles** | | |
-| Separate cookie and storage jars | Partial: a session partition setting | Added in 0.3.0. It is one partition for the pane, not Chrome profiles with their own bookmarks and history |
-| Several profiles with their own data | No | Cannot: the vault is the profile; a second profile needs a second vault |
+| Separate cookie and storage jars | Yes, one partition per profile | Added in 0.6.0 |
+| Several profiles with their own data | Yes, with a picker in the toolbar and a new-profile button | Added in 0.6.0: cookies, site storage and history are per profile; the vault's bookmarks and settings stay shared |
 | **Incognito** | | |
 | A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition and is never written to history |
 | A separate incognito window | No | Cannot: a plugin cannot open a browser window of its own |
@@ -145,8 +145,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **PDF viewing** | | |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | The viewer's zoom, page and rotate controls | Yes, Chromium's | Added in 0.3.0 |
-| Annotate a PDF | No | Cannot: Chromium's viewer has no annotation API |
-| Fill a PDF form | No | Cannot: same reason |
+| Annotate a PDF | Yes: highlight, note and freehand, kept in a sidecar file beside the PDF | Added in 0.6.0 |
+| Fill a PDF form | Yes: text fields, checkboxes and lists; the values are kept beside the file | Added in 0.6.0, in WebBat's own viewer (pdf.js). The PDF itself is not rewritten |
 | **Screenshots and capture** | | |
 | Capture the visible page into the vault | Yes | Added in 0.3.0 |
 | A full-page screenshot of a long page | Yes, by scrolling and stitching | Added in 0.5.0 |
@@ -155,7 +155,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Out of reach** | | |
 | The Chrome Web Store | No | Cannot: no extension APIs in a plugin renderer |
 | Chrome sync and a Google account | No | Cannot: no account, no server, by design |
-| Chrome profiles | No | Cannot: the vault is the profile |
+| Chrome profiles | Partial: named profiles in the pane, sharing the vault's bookmarks | Added in 0.6.0 |
 | Cast | No | Cannot: no Cast API in Electron |
 | Translate | No | Cannot: needs a service |
 | Safe Browsing updates | Partial: whatever Chromium in Electron ships with | Cannot: the plugin cannot update the engine's lists |

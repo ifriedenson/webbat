@@ -27,6 +27,7 @@ export function recordVisit(
   url: string,
   title: string,
   now: number = Date.now(),
+  profile?: string,
 ): HistoryEntry[] {
   if (!url || !isRecordable(url)) return entries.slice();
   const next = entries.slice();
@@ -38,9 +39,12 @@ export function recordVisit(
       title: title.trim() || previous.title,
       visits: previous.visits + 1,
       lastVisit: now,
+      // A row visited in two profiles belongs to the newer one; the profile
+      // makes the history list honest rather than mixing two people's pages.
+      profile: profile ?? previous.profile,
     };
   } else {
-    next.push({ url, title: title.trim(), visits: 1, firstVisit: now, lastVisit: now });
+    next.push({ url, title: title.trim(), visits: 1, firstVisit: now, lastVisit: now, profile });
   }
   next.sort((a, b) => b.lastVisit - a.lastVisit);
   return next.length > MAX_HISTORY_ENTRIES ? next.slice(0, MAX_HISTORY_ENTRIES) : next;

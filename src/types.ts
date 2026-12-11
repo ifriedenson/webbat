@@ -54,6 +54,8 @@ export interface HistoryEntry {
   visits: number;
   firstVisit: number;
   lastVisit: number;
+  /** The profile it was visited in. Rows from 0.5.0 have none: they are default. */
+  profile?: string;
 }
 
 export interface BookmarkEntry {

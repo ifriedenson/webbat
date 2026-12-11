@@ -3,7 +3,7 @@ import { PERMISSION_LABELS, PLUGIN_NAME, START_URL, VIEW_TYPE_WEBBAT } from "./c
 import { ChromiumEngine } from "./engine/chromium";
 import { createFrameEngine } from "./engine/iframe";
 import type { BrowserEngine, HostOptions } from "./engine/engine";
-import { sanitizeHistory } from "./core/history";
+import { recordVisit as recordVisitPure, sanitizeHistory } from "./core/history";
 import { sanitizeBookmarks } from "./core/bookmarks";
 import { sanitizeDownloads } from "./core/downloads";
 import { sanitizeSiteRules, rulesFor, writeRules, hostKey } from "./core/siteSettings";
@@ -14,6 +14,8 @@ import { engineById, resolveSearchTemplate } from "./core/searchEngines";
 import { isReaderTheme } from "./core/readerTheme";
 import { hasSiteStyle, sanitizeSiteStyle, type SiteStyle } from "./core/siteStyle";
 import { joinDownloadPath, isInsideVault } from "./core/downloadTarget";
+import { profilePartition } from "./core/profiles";
+import { clampTextZoom } from "./core/textZoom";
 import { DEFAULT_DOWNLOAD_FOLDER, DEFAULT_SETTINGS, WebBatSettingTab, type WebBatSettings } from "./settings";
 import type { SiteRules } from "./types";
 import { WebBatView } from "./ui/webBatView";
@@ -27,6 +29,8 @@ export default class WebBatPlugin extends Plugin {
   engine: BrowserEngine | null = null;
 
   private readonly downloadListeners = new Set<() => void>();
+  /** Downloads held while the folder question is open, by record id. */
+  private readonly downloadAsks = new Set<number>();
   private saveDebounced = debounce(() => void this.saveSettings(), 800, true);
   /** Permission questions the engine is waiting on, by request id. */
   private readonly pendingPermissions = new Map<number, { permission: string; origin: string }>();
@@ -66,9 +70,11 @@ export default class WebBatPlugin extends Plugin {
   // ----------------------------------------------------------------- engine
 
   hostOptions(privateTab = false): HostOptions {
+    // A private tab keeps nothing, and a named profile gets its own persistent
+    // jar, so two profiles never share a cookie or a cache entry.
     const partition = privateTab
       ? `webbat-private-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`
-      : this.settings.partition;
+      : profilePartition(this.settings.activeProfile, this.settings.partition);
     return {
       partition,
       permissions: [...this.settings.permissions],
@@ -194,6 +200,9 @@ export default class WebBatPlugin extends Plugin {
   private askDownload(id: number, filename: string): void {
     const engine = this.engine;
     if (!engine) return;
+    // The download is held, not lost: the record that follows has no path yet,
+    // so it must not be reported as a failure while the question is open.
+    this.downloadAsks.add(id);
     const base = this.vaultBasePath();
     if (!base) {
       engine.cancelDownload(id);
@@ -204,6 +213,7 @@ export default class WebBatPlugin extends Plugin {
       filename,
       folder: this.settings.downloadFolder || DEFAULT_DOWNLOAD_FOLDER,
       onSave: (folder) => {
+        this.downloadAsks.delete(id);
         const path = joinDownloadPath(base, folder, filename);
         if (!isInsideVault(base, path)) {
           engine.cancelDownload(id);
@@ -215,6 +225,7 @@ export default class WebBatPlugin extends Plugin {
         void this.writeDownload(id, path);
       },
       onCancel: () => {
+        this.downloadAsks.delete(id);
         engine.cancelDownload(id);
         new Notice(`${PLUGIN_NAME}: ${filename} was not downloaded.`);
       },
@@ -308,7 +319,7 @@ export default class WebBatPlugin extends Plugin {
       new Notice(`${PLUGIN_NAME}: ${record.filename} was interrupted; the downloads panel can resume it.`);
     } else if (record.state === "cancelled" && previous?.state !== "cancelled") {
       new Notice(`${PLUGIN_NAME}: ${record.filename} was cancelled.`);
-    } else if (!previous) {
+    } else if (!previous && !this.downloadAsks.has(record.id)) {
       new Notice(
         record.savePath
           ? `${PLUGIN_NAME}: downloading ${record.filename} to ${record.savePath}`
@@ -439,9 +450,35 @@ export default class WebBatPlugin extends Plugin {
   // --------------------------------------------------------------- history
 
   recordVisit(url: string, title: string): void {
-    this.settings.history = recordVisitPure(this.settings.history, url, title);
+    this.settings.history = recordVisitPure(
+      this.settings.history,
+      url,
+      title,
+      Date.now(),
+      this.settings.activeProfile,
+    );
     this.settings.lastUrl = url;
     this.saveDebounced();
+  }
+
+  // -------------------------------------------------------------- profiles
+
+  /** Switch profile: the engine starts again on the new jar, and the pane's
+   * tabs close because a tab carries the session it was opened in. */
+  async setProfile(id: string): Promise<void> {
+    if (!id || id === this.settings.activeProfile) return;
+    this.settings.activeProfile = id;
+    await this.saveSettings();
+    this.restartEngine();
+    for (const view of this.getViews()) view.resetForProfile();
+    const name = this.settings.profiles.find((item) => item.id === id)?.name ?? id;
+    new Notice(`${PLUGIN_NAME}: switched to the ${name} profile.`);
+  }
+
+  /** Text-only zoom on every open page, after the setting changed. */
+  applyTextZoom(): void {
+    const percent = clampTextZoom(this.settings.textZoom);
+    for (const view of this.getViews()) view.applyTextZoom(percent);
   }
 
   // ------------------------------------------------------------------ views
@@ -537,6 +574,39 @@ export default class WebBatPlugin extends Plugin {
     };
 
     viewCommand("open-pane", `${PLUGIN_NAME}: open browser pane`, () => {});
+    viewCommand("profiles", `${PLUGIN_NAME}: switch profile or add one`, (view) =>
+      view.showProfilePicker(),
+    );
+    viewCommand(
+      "text-bigger",
+      `${PLUGIN_NAME}: bigger text only`,
+      (view) => view.textZoomStep(1),
+      [{ modifiers: ["Mod"], key: "=" }],
+    );
+    viewCommand(
+      "text-smaller",
+      `${PLUGIN_NAME}: smaller text only`,
+      (view) => view.textZoomStep(-1),
+      [{ modifiers: ["Mod"], key: "-" }],
+    );
+    viewCommand("text-normal", `${PLUGIN_NAME}: text size back to 100%`, (view) =>
+      view.resetTextZoom(),
+    );
+    viewCommand(
+      "pinch-in",
+      `${PLUGIN_NAME}: pinch zoom in`,
+      (view) => view.pinchStep(1),
+      [{ modifiers: ["Mod", "Shift"], key: "=" }],
+    );
+    viewCommand(
+      "pinch-out",
+      `${PLUGIN_NAME}: pinch zoom out`,
+      (view) => view.pinchStep(-1),
+      [{ modifiers: ["Mod", "Shift"], key: "-" }],
+    );
+    viewCommand("pinch-reset", `${PLUGIN_NAME}: pinch zoom back to fit`, (view) =>
+      view.resetPinch(),
+    );
     viewCommand("new-tab", `${PLUGIN_NAME}: new tab`, (view) => void view.newTab());
     viewCommand(
       "new-private-tab",
@@ -776,35 +846,3 @@ export default class WebBatPlugin extends Plugin {
   }
 }
 
-/** Record one visit: one row per URL, counts and timestamps folded in. */
-function recordVisitPure(
-  entries: WebBatSettings["history"],
-  url: string,
-  title: string,
-): WebBatSettings["history"] {
-  if (!url || !/^https?:\/\//i.test(url)) return entries;
-  const now = Date.now();
-  const index = entries.findIndex((entry) => entry.url === url);
-  if (index >= 0) {
-    const previous = entries[index];
-    const next = entries.slice();
-    next[index] = {
-      ...previous,
-      title: title.trim() || previous.title,
-      visits: previous.visits + 1,
-      lastVisit: now,
-    };
-    next.sort((a, b) => b.lastVisit - a.lastVisit);
-    return next;
-  }
-  return [
-    {
-      url,
-      title: title.trim(),
-      visits: 1,
-      firstVisit: now,
-      lastVisit: now,
-    },
-    ...entries,
-  ].slice(0, 5000);
-}

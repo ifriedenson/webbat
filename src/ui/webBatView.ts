@@ -1,10 +1,12 @@
 import {
   ItemView,
   type App,
+  FuzzySuggestModal,
   type Menu,
   Menu as ObsidianMenu,
   Modal,
   Notice,
+  type TFile,
   type WorkspaceLeaf,
   normalizePath,
   requestUrl,
@@ -14,6 +16,7 @@ import type {
   ClipKind,
   ContextTarget,
   EngineEvent,
+  HistoryEntry,
   PageSnapshot,
   Rect,
   SiteRules,
@@ -71,6 +74,10 @@ import { siteStyleCss } from "../core/siteStyle";
 import { mergeBookmarks, parseBookmarksHtml } from "../core/importBookmarks";
 import { AskModal } from "./askModal";
 import { ImportBookmarksModal } from "./importBookmarksModal";
+import { findSiteSearch, parseSiteSearch, siteSearchUrl, type SiteSearch } from "../core/siteSearch";
+import { clampTextZoom, nextPageScale, nextTextZoom } from "../core/textZoom";
+import { belongsToProfile, makeProfile } from "../core/profiles";
+import { PdfViewerModal } from "./pdfViewer";
 import type { PageHost } from "../engine/engine";
 import type WebBatPlugin from "../main";
 
@@ -137,6 +144,13 @@ export class WebBatView extends ItemView {
   /** Play/pause chip beside the page while a tab plays sound. */
   private mediaChipEl!: HTMLElement;
   private mediaChipTitleEl!: HTMLElement;
+  private addressShellEl!: HTMLElement;
+  /** The site chip the address bar shows after Tab, if any. */
+  private siteChipEl!: HTMLElement;
+  private profileEl!: HTMLElement;
+  private pendingSiteSearch: SiteSearch | null = null;
+  /** Page scale from pinch zoom, 1 to 5. Text zoom is a setting. */
+  private pinchScale = 1;
   private mediaChipButton!: HTMLElement;
   /** Card shown in the pane when a page fails, instead of an empty rectangle. */
   private errorEl!: HTMLElement;
@@ -337,6 +351,8 @@ export class WebBatView extends ItemView {
     this.iconButton(this.toolbarEl, "home", "Home", () => void this.goHome());
 
     const addressShell = this.toolbarEl.createDiv({ cls: "webbat-address-shell" });
+    this.addressShellEl = addressShell;
+    this.siteChipEl = addressShell.createSpan({ cls: "webbat-site-chip is-hidden" });
     this.addressEl = addressShell.createEl("input", {
       type: "text",
       cls: "webbat-address",
@@ -365,6 +381,11 @@ export class WebBatView extends ItemView {
     this.iconButton(this.toolbarEl, "bookmark-plus", "Save to the reading list", () =>
       this.toggleReadingList(),
     );
+    this.profileEl = this.toolbarEl.createEl("button", {
+      cls: "webbat-profile",
+      attr: { "aria-label": "Profile", title: "Profile", type: "button" },
+    });
+    this.profileEl.addEventListener("click", () => this.showProfilePicker());
     this.iconButton(this.toolbarEl, "layout-grid", "Tab overview", () => this.showTabOverview());
     this.iconButton(this.toolbarEl, "search", "Find in page", () => this.openFind());
     this.iconButton(this.toolbarEl, "scissors", "Clip this page", (event) => this.showClipMenu(event));
@@ -667,14 +688,22 @@ export class WebBatView extends ItemView {
     }
     this.startShown = showStart;
     this.bookmarkEl?.toggleClass("is-active", !!tab && hasBookmark(this.plugin.settings.bookmarks, tab.url));
+    if (this.profileEl) {
+      const active = this.plugin.settings.profiles.find(
+        (item) => item.id === this.plugin.settings.activeProfile,
+      );
+      const name = active?.name ?? "Default";
+      this.profileEl.setText(name);
+      this.profileEl.setAttr("title", `Profile: ${name}`);
+    }
 
     if (this.plugin.engine?.kind === "iframe") {
       this.showBanner(
         "Frame mode: @electron/remote is unavailable, so pages render in an iframe. Pages that refuse framing cannot load here, and clips cannot read page text.",
       );
-    } else if (tab?.error) {
-      this.showBanner(tab.error);
     } else {
+      // A failed page already has its own card with the same words; a banner
+      // above it would only repeat them.
       this.hideBanner();
     }
     this.renderPageState(tab);
@@ -1103,6 +1132,15 @@ export class WebBatView extends ItemView {
       tab = await this.newTab();
     }
     if (!tab) return;
+    // A PDF opens in WebBat's own viewer, so marks and filled fields can be kept
+    // beside the file instead of in Chromium's viewer.
+    if (/^https?:\/\//i.test(target.url) && /\.pdf(?:$|[?#])/i.test(target.url)) {
+      if (await this.openPdfUrl(target.url)) {
+        this.clearSiteSearch();
+        return;
+      }
+    }
+    this.clearSiteSearch();
     this.loadInTab(tab, target.url);
   }
 
@@ -1144,10 +1182,19 @@ export class WebBatView extends ItemView {
 
   private updateSuggestions(): void {
     const query = this.addressEl.value.trim();
+    const site = this.pendingSiteSearch;
+    if (site) {
+      // With a site chip up, the only row is the search inside that site.
+      const url = siteSearchUrl(site.template, query);
+      this.suggestions = url ? [{ url, title: `Search ${site.site} for "${query}"`, kind: "search" }] : [];
+      this.suggestionIndex = this.suggestions.length > 0 ? 0 : -1;
+      this.renderSuggestions();
+      return;
+    }
     const local = localSuggestions(
       query,
       this.plugin.settings.bookmarks,
-      searchHistory(this.plugin.settings.history, query, 6),
+      searchHistory(this.mine(), query, 6),
       8,
     );
 
@@ -1244,6 +1291,24 @@ export class WebBatView extends ItemView {
   }
 
   private onAddressKeydown(event: KeyboardEvent): void {
+    if (event.key === "Tab" && !event.shiftKey) {
+      // Chrome's tab-to-search: the site you typed becomes a chip, and what you
+      // type next searches inside it instead of being treated as an address.
+      const match = findSiteSearch(
+        parseSiteSearch(this.plugin.settings.siteSearch),
+        this.addressEl.value,
+      );
+      if (match) {
+        event.preventDefault();
+        this.startSiteSearch(match);
+        return;
+      }
+    }
+    if (event.key === "Backspace" && this.pendingSiteSearch && !this.addressEl.value) {
+      event.preventDefault();
+      this.clearSiteSearch();
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       if (this.suggestions.length === 0) return;
@@ -1269,6 +1334,32 @@ export class WebBatView extends ItemView {
       this.addressEl.value = tab?.url && tab.url !== START_URL ? prettyUrl(tab.url) : "";
       this.addressEl.blur();
     }
+  }
+
+  /** Put the site up as a chip and empty the address bar for the words. */
+  private startSiteSearch(site: SiteSearch): void {
+    this.pendingSiteSearch = site;
+    this.addressEl.value = "";
+    this.addressEl.setAttr("placeholder", `Search ${site.site}`);
+    this.siteChipEl.setText(site.site);
+    this.siteChipEl.removeClass("is-hidden");
+    this.addressShellEl?.addClass("is-site-search");
+    this.updateSuggestions();
+  }
+
+  private clearSiteSearch(): void {
+    this.pendingSiteSearch = null;
+    this.siteChipEl.addClass("is-hidden");
+    this.siteChipEl.setText("");
+    this.addressShellEl?.removeClass("is-site-search");
+    this.addressEl.setAttr("placeholder", "Search or enter an address");
+    this.updateSuggestions();
+  }
+
+  /** The history rows this profile owns. Older rows have none and are default. */
+  private mine(): HistoryEntry[] {
+    const profile = this.plugin.settings.activeProfile;
+    return this.plugin.settings.history.filter((entry) => belongsToProfile(entry, profile));
   }
 
   // ------------------------------------------------------------------- find
@@ -2363,6 +2454,9 @@ export class WebBatView extends ItemView {
         break;
       case "loading-stop":
         tab.loading = false;
+        // A new document starts with its own font sizes, so the text zoom is
+        // put back after every load rather than once per tab.
+        this.hosts.get(tab.id)?.setTextZoom(clampTextZoom(this.plugin.settings.textZoom));
         this.recordHistory(tab);
         this.fillSavedLogin(tab);
         // An injected stylesheet lives with the page, so it is put back after
@@ -2396,10 +2490,12 @@ export class WebBatView extends ItemView {
         return;
       case "failed":
         tab.loading = false;
-        tab.error =
-          event.code === -3
-            ? ""
-            : `${PLUGIN_NAME}: ${event.description || "the page did not load"} (${event.code}) ${prettyUrl(event.url)}`;
+        // -3 is an abort, which is what a replaced or stopped navigation
+        // reports. It says nothing about the page now loading, so it must not
+        // wipe a real failure that arrived first.
+        if (event.code !== -3) {
+          tab.error = `${PLUGIN_NAME}: ${event.description || "the page did not load"} (${event.code}) ${prettyUrl(event.url)}`;
+        }
         break;
       case "blocked":
         new Notice(`${PLUGIN_NAME}: blocked a navigation. ${event.reason}`);
@@ -2517,6 +2613,45 @@ export class WebBatView extends ItemView {
     this.plugin.recordVisit(url, tab.title || url);
   }
 
+  // ---------------------------------------------------------- text and pinch
+
+  /** Text-only zoom on every open page: the words grow, the width does not. */
+  applyTextZoom(percent = clampTextZoom(this.plugin.settings.textZoom)): void {
+    for (const tab of this.tabs) this.hosts.get(tab.id)?.setTextZoom(percent);
+  }
+
+  textZoomStep(direction: 1 | -1): void {
+    const next = nextTextZoom(this.plugin.settings.textZoom, direction);
+    this.plugin.settings.textZoom = next;
+    void this.plugin.saveSettings();
+    this.applyTextZoom(next);
+    new Notice(`${PLUGIN_NAME}: text ${next}%`);
+  }
+
+  resetTextZoom(): void {
+    this.plugin.settings.textZoom = 100;
+    void this.plugin.saveSettings();
+    this.applyTextZoom(100);
+    new Notice(`${PLUGIN_NAME}: text 100%`);
+  }
+
+  /** Pinch zoom keeps the layout: Chromium scales the visual viewport only. */
+  pinchStep(direction: 1 | -1): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!host) return;
+    this.pinchScale = host.setPinch(nextPageScale(this.pinchScale, direction));
+    new Notice(`${PLUGIN_NAME}: pinch zoom ${Math.round(this.pinchScale * 100)}%`);
+  }
+
+  resetPinch(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!host) return;
+    this.pinchScale = host.setPinch(1);
+    new Notice(`${PLUGIN_NAME}: pinch zoom 100%`);
+  }
+
   // ---------------------------------------------------------------- layout
 
   private observeLayout(): void {
@@ -2551,7 +2686,19 @@ export class WebBatView extends ItemView {
   private isObscured(): boolean {
     // Obsidian menus and modals live above the leaf; the native page cannot be
     // layered under them, so the page steps aside instead of covering them.
-    return !!document.querySelector(".modal-container .modal") || !!document.querySelector(".menu");
+    // A menu or modal that has closed can stay in the DOM for a frame, and a
+    // hidden one must not keep the page out of sight.
+    const covers = Array.from(document.querySelectorAll(".modal-container .modal, .menu"));
+    return covers.some((element) => this.isShown(element as HTMLElement));
+  }
+
+  /** True when an element still takes space on the screen. */
+  private isShown(element: HTMLElement): boolean {
+    if (!element.isConnected) return false;
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    const style = window.getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
   }
 
   private activeForWindow(): boolean {
@@ -2618,6 +2765,139 @@ export class WebBatView extends ItemView {
     snapshot.forEach((tab, index) => {
       void this.newTab(tab.url, index === activeIndex, tab);
     });
+  }
+
+  // ---------------------------------------------------------------- profiles
+
+  /** The toolbar picker: the profiles, then a new one. */
+  showProfilePicker(): void {
+    const menu = new ObsidianMenu();
+    for (const profile of this.plugin.settings.profiles) {
+      const current = profile.id === this.plugin.settings.activeProfile;
+      menu.addItem((item) =>
+        item
+          .setTitle(current ? `${profile.name} (in use)` : profile.name)
+          .setChecked(current)
+          .onClick(() => void this.plugin.setProfile(profile.id)),
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("New profile…")
+        .setIcon("plus")
+        .onClick(() => this.promptNewProfile()),
+    );
+    const rect = this.profileEl?.getBoundingClientRect();
+    if (rect) menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+    else menu.showAtMouseEvent(new MouseEvent("click"));
+  }
+
+  private promptNewProfile(): void {
+    const modal = new Modal(this.app);
+    modal.titleEl.setText("New profile");
+    const body = modal.contentEl.createDiv({ cls: "webbat-profile-new" });
+    body.createEl("p", {
+      text: "A profile keeps its own cookies, site storage and history. The pane's tabs close and the new profile starts empty.",
+    });
+    const input = body.createEl("input", {
+      type: "text",
+      attr: { placeholder: "Work", "aria-label": "Profile name" },
+    });
+    const create = (): void => {
+      const name = input.value.trim();
+      if (!name) return;
+      modal.close();
+      void (async () => {
+        const profile = makeProfile(name, this.plugin.settings.profiles);
+        this.plugin.settings.profiles = [...this.plugin.settings.profiles, profile];
+        await this.plugin.saveSettings();
+        await this.plugin.setProfile(profile.id);
+      })();
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        create();
+      }
+    });
+    const buttons = body.createDiv({ cls: "webbat-modal-buttons" });
+    const add = buttons.createEl("button", { cls: "mod-cta", text: "Create", attr: { type: "button" } });
+    add.addEventListener("click", create);
+    const cancel = buttons.createEl("button", { text: "Cancel", attr: { type: "button" } });
+    cancel.addEventListener("click", () => modal.close());
+    modal.open();
+    input.focus();
+  }
+
+  /** A profile switch starts a new engine, so the old tabs cannot be kept. */
+  resetForProfile(): void {
+    for (const tab of this.tabs) this.tabRefs.delete(tab.id);
+    this.tabs.splice(0, this.tabs.length);
+    this.hosts.clear();
+    this.activeId = null;
+    this.pinchScale = 1;
+    this.clearSiteSearch();
+    this.renderTabs();
+    void this.newTab();
+  }
+
+  // -------------------------------------------------------------------- pdf
+
+  /** Open a PDF that is already in the vault, in WebBat's viewer. */
+  showPdf(path: string): void {
+    const clean = path.replace(/^\/+/, "");
+    new PdfViewerModal(this.app, { path: clean, title: clean.split("/").pop() ?? clean }).open();
+  }
+
+  /** Fetch a PDF address and keep it in the vault, then show it. */
+  private async openPdfUrl(url: string): Promise<boolean> {
+    try {
+      const response = await requestUrl({ url, method: "GET", throw: false });
+      if (response.status !== 200) return false;
+      const folder = (this.plugin.settings.downloadFolder || "").replace(/^\/+|\/+$/g, "");
+      let name = "document.pdf";
+      try {
+        name = decodeURIComponent(new URL(url).pathname.split("/").pop() || name);
+      } catch {
+        /* keep the fallback name */
+      }
+      if (!/\.pdf$/i.test(name)) name = `${sanitizeFilename(name)}.pdf`;
+      if (folder) await this.app.vault.adapter.mkdir(folder).catch(() => undefined);
+      const path = normalizePath(folder ? `${folder}/${name}` : name);
+      await this.app.vault.adapter.writeBinary(path, response.arrayBuffer);
+      this.showPdf(path);
+      return true;
+    } catch {
+      // A PDF that cannot be fetched here (a login, a local file) still opens:
+      // the pane falls back to Chromium's own viewer for it.
+      return false;
+    }
+  }
+
+  /** Pick a PDF from this vault for the viewer. */
+  showPdfPicker(): void {
+    const files = this.app.vault.getFiles().filter((file: TFile) => /\.pdf$/i.test(file.path));
+    if (files.length === 0) {
+      new Notice(`${PLUGIN_NAME}: this vault has no PDF.`);
+      return;
+    }
+    const modal = new (class extends FuzzySuggestModal<TFile> {
+      constructor(app: App, private readonly pick: (file: TFile) => void) {
+        super(app);
+      }
+      getItems(): TFile[] {
+        return files;
+      }
+      getItemText(file: TFile): string {
+        return file.path;
+      }
+      onChooseItem(file: TFile): void {
+        this.pick(file);
+      }
+    })(this.app, (file) => this.showPdf(file.path));
+    modal.setPlaceholder("Open a PDF from this vault");
+    modal.open();
   }
 
   // ------------------------------------------------- 0.5.0 pane actions
@@ -2738,6 +3018,14 @@ export class WebBatView extends ItemView {
     // Give the pane its rectangle back before the first screenful.
     this.queueSync();
     await new Promise((resolve) => window.setTimeout(resolve, 250));
+    // A dialog can leave the native view without a rectangle for a moment, and
+    // a hidden page captures as an empty image: wait for the box to come back.
+    for (let wait = 0; wait < 20; wait += 1) {
+      const box = this.viewportEl.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) break;
+      this.queueSync();
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
     const size = (await host.pageSize()) ?? (await host.pageSize());
     if (!size) {
       new Notice(`${PLUGIN_NAME}: this engine could not measure the page.`);
@@ -2749,7 +3037,13 @@ export class WebBatView extends ItemView {
     for (let y = 0; y < size.height && shots.length < 60; y += step) {
       host.scrollTo(y);
       await new Promise((resolve) => window.setTimeout(resolve, 220));
-      const png = await host.capture();
+      let png = await host.capture();
+      // A screenful that comes back empty is worth one more try: the page may
+      // still be painting after the scroll.
+      if (!png) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        png = await host.capture();
+      }
       if (png) shots.push(png);
     }
     host.scrollTo(0);

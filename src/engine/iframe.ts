@@ -84,6 +84,14 @@ class FrameHost implements PageHost {
   getZoom(): number {
     return this.zoom;
   }
+  setTextZoom(): number {
+    // A cross-origin frame's document belongs to the site, so its text sizes
+    // are out of reach here.
+    return 100;
+  }
+  setPinch(): number {
+    return 1;
+  }
   find(): void {
     /* The browser window's own find UI is not reachable from a frame. */
   }

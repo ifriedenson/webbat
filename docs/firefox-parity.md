@@ -54,6 +54,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Suggestions with keyboard selection (Up, Down, Enter) | Yes | Added in 0.5.0 |
 | Search-engine suggestions while typing | Yes, opt-in | Added in 0.3.0: off by default, DuckDuckGo only. It sends the half-typed query to the search engine, so it is a choice, not a default |
 | History with search | Yes | Added in 0.3.0 |
+| Quick site search (type a site, then Tab) | Yes, a site chip, then the words search inside that site | Added in 0.6.0: the templates are a list in settings |
 | Bookmarks with folders | Yes, with a manager | Added in 0.3.0; the manager, with folder rename and delete, in 0.4.0 |
 | Bookmarks bar | Yes | Added in 0.3.0 |
 | Edit a bookmark's title or folder | Yes, in the bookmark manager | Added in 0.5.0 |
@@ -63,6 +64,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Reading** | | |
 | Zoom per tab | Yes, 40 %–300 % | Added in 0.3.0 |
 | Reset zoom | Yes | Added in 0.3.0 |
+| Text-only zoom | Yes, 80 %–200 % | Added in 0.6.0: the words grow, the column width stays |
+| Pinch to zoom | Yes, Chromium's visual viewport zoom | Added in 0.6.0 |
+| Profiles with their own cookies, storage and history | Yes, a picker in the toolbar and a new-profile button | Added in 0.6.0 |
 | View a page full screen | Yes, the page fills the Obsidian window | Added in 0.3.0 |
 | Reader mode | Yes: an article extraction over the page's own DOM, with themes, text size and an automatic mode | Added in 0.3.0; themes and the automatic mode in 0.5.0. It is not Firefox's Readability, so a badly marked-up page can lose a caption |
 | **Find in page** | | |
@@ -123,9 +127,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Save the page as a PDF | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | View an image in the tab | Yes | Added in 0.3.0 |
-| Annotate a PDF | No | Cannot: Chromium's viewer has no annotation API |
-| Fill a PDF form | No | Cannot: same reason |
-| The full PDF.js interface | No | Cannot: Chromium's viewer is not PDF.js, and a plugin cannot replace it |
+| Annotate a PDF | Yes: highlight, note and freehand, kept beside the file | Added in 0.6.0 |
+| Fill a PDF form | Yes, values kept beside the file | Added in 0.6.0 |
+| The full PDF.js interface | Partial: pdf.js draws WebBat's viewer, without its whole toolbar | Added in 0.6.0 |
 | **Processes** | | |
 | Task manager: a process and memory per tab | Partial: process id, memory and CPU per tab | Added in 0.4.0: Electron reports one process per page, not Firefox's full about:processes list |
 | **Out of reach** | | |

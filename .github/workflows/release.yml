@@ -204,11 +204,23 @@ jobs:
             exit 1
           fi
 
+          # The body is the release notes file the repository carries, not
+          # GitHub's commit list. A version without notes falls back to the
+          # generated changelog so a release is never blocked.
+          NOTES="docs/release-notes/$VERSION.md"
+          if [ -f "$NOTES" ]; then
+            NOTES_ARG="--notes-file $NOTES"
+          else
+            echo "no $NOTES; using the generated changelog"
+            NOTES_ARG="--generate-notes"
+          fi
+
           # Exactly four files: the three Obsidian installs, plus the checksums
           # for them. Nothing else is attached.
+          # shellcheck disable=SC2086
           if ! gh release create "$TAG" \
                main.js manifest.json styles.css SHA256SUMS \
-               --title "WebBat $VERSION" --generate-notes >/tmp/rel.log 2>&1; then
+               --title "WebBat $VERSION" $NOTES_ARG >/tmp/rel.log 2>&1; then
             echo "release create failed:"; cat /tmp/rel.log
             report "release/publish" "$(head -c 135 /tmp/rel.log | tr '\n' ' ')"
             exit 1

@@ -2,6 +2,7 @@ import { App, Modal, Notice, setIcon } from "obsidian";
 import { PLUGIN_NAME } from "../constants";
 import { removeHistoryEntry, searchHistory } from "../core/history";
 import { hostOf, prettyUrl } from "../core/url";
+import { belongsToProfile } from "../core/profiles";
 import type WebBatPlugin from "../main";
 
 /**
@@ -69,7 +70,11 @@ export class HistoryModal extends Modal {
     if (!list) return;
     list.empty();
 
-    const entries = searchHistory(this.plugin.settings.history, this.query, 200);
+    // Only this profile's pages: another profile's history is its own.
+    const mine = this.plugin.settings.history.filter((entry) =>
+      belongsToProfile(entry, this.plugin.settings.activeProfile),
+    );
+    const entries = searchHistory(mine, this.query, 200);
     if (entries.length === 0) {
       list.createEl("p", {
         cls: "webbat-history-empty",

@@ -18,6 +18,8 @@ import { hasSiteStyle, type SiteStyle } from "./core/siteStyle";
 import { originLabel } from "./core/logins";
 import { unreadCount, type ReadingListEntry } from "./core/readingList";
 import type { TabGroup } from "./core/tabGroups";
+import { defaultProfiles, makeProfile, type Profile } from "./core/profiles";
+import { parseSiteSearch } from "./core/siteSearch";
 import type WebBatPlugin from "./main";
 
 export interface WebBatSettings {
@@ -78,6 +80,17 @@ export interface WebBatSettings {
   followObsidianTheme: boolean;
   /** Custom font and colours per host, keyed by host name. */
   siteStyles: Record<string, SiteStyle>;
+  /**
+   * Per-site search templates, one per line: `site url-with-{query}`. Typing
+   * the site in the address bar and pressing Tab searches inside it.
+   */
+  siteSearch: string;
+  /** Profiles keep their own cookies, storage and history. */
+  profiles: Profile[];
+  /** The profile the pane is using. */
+  activeProfile: string;
+  /** Text-only zoom in percent: words grow, the column width stays. */
+  textZoom: number;
 }
 
 /** Where a download question starts. Vault-relative, created on first use. */
@@ -119,6 +132,14 @@ export const DEFAULT_SETTINGS: WebBatSettings = {
   startBackground: "",
   followObsidianTheme: false,
   siteStyles: {},
+  // Two templates ship so the feature can be tried at once; both are editable.
+  siteSearch: [
+    "en.wikipedia.org https://en.wikipedia.org/w/index.php?search={query}",
+    "github.com https://github.com/search?q={query}",
+  ].join("\n"),
+  profiles: defaultProfiles(),
+  activeProfile: "default",
+  textZoom: 100,
 };
 
 export class WebBatSettingTab extends PluginSettingTab {
@@ -180,6 +201,31 @@ export class WebBatSettingTab extends PluginSettingTab {
         }),
       );
     new Setting(containerEl)
+      .setName("Search inside sites")
+      .setDesc(
+        "One site per line: the site, a space, then a URL with {query} where the words go. Type the site in the address bar, press Tab, then type the words. A short name such as wiki also works.",
+      )
+      .addTextArea((area) => {
+        area
+          .setPlaceholder("en.wikipedia.org https://en.wikipedia.org/w/index.php?search={query}")
+          .setValue(this.plugin.settings.siteSearch)
+          .onChange(async (value) => {
+            // The box is kept as typed; only usable lines reach the address bar.
+            this.plugin.settings.siteSearch = value;
+            await this.plugin.saveSettings();
+          });
+        area.inputEl.rows = 5;
+        area.inputEl.addClass("webbat-settings-textarea");
+      });
+    const parsedSites = parseSiteSearch(this.plugin.settings.siteSearch);
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        parsedSites.length === 0
+          ? "No usable template yet. A line needs a site and a URL with {query}."
+          : `${parsedSites.length} template(s): ${parsedSites.map((item) => item.site).join(", ")}.`,
+    });
+    new Setting(containerEl)
       .setName("Home page")
       .setDesc("Where the home button goes. Empty means the WebBat start screen.")
       .addText((text) =>
@@ -190,6 +236,59 @@ export class WebBatSettingTab extends PluginSettingTab {
             this.plugin.settings.homeUrl = value.trim();
             await this.plugin.saveSettings();
           }),
+      );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Profiles`).setHeading();
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "A profile keeps its own cookies, site storage and history. Switching closes the pane's tabs and starts the chosen profile; private tabs are never part of a profile.",
+    });
+    for (const profile of this.plugin.settings.profiles) {
+      const row = new Setting(containerEl)
+        .setName(profile.name)
+        .setDesc(
+          profile.id === this.plugin.settings.activeProfile
+            ? "In use. Its pages keep their own cookies and storage."
+            : "Not in use.",
+        );
+      row.addButton((button) =>
+        button
+          .setButtonText("Use")
+          .setDisabled(profile.id === this.plugin.settings.activeProfile)
+          .onClick(async () => {
+            await this.plugin.setProfile(profile.id);
+            this.display();
+          }),
+      );
+      if (profile.id !== "default" && profile.id !== this.plugin.settings.activeProfile) {
+        row.addButton((button) =>
+          button.setButtonText("Remove").onClick(async () => {
+            this.plugin.settings.profiles = this.plugin.settings.profiles.filter(
+              (item) => item.id !== profile.id,
+            );
+            await this.plugin.saveSettings();
+            this.display();
+          }),
+        );
+      }
+    }
+    new Setting(containerEl)
+      .setName("New profile")
+      .setDesc("A name for a new profile. It switches to it straight away.")
+      .addText((text) => {
+        text.setPlaceholder("Work");
+        text.inputEl.addClass("webbat-profile-name");
+      })
+      .addButton((button) =>
+        button.setButtonText("Create").onClick(async () => {
+          const field = containerEl.querySelector(".webbat-profile-name") as HTMLInputElement | null;
+          const name = field?.value.trim() ?? "";
+          if (!name) return;
+          const profile = makeProfile(name, this.plugin.settings.profiles);
+          this.plugin.settings.profiles = [...this.plugin.settings.profiles, profile];
+          await this.plugin.setProfile(profile.id);
+          this.display();
+        }),
       );
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Start page`).setHeading();
@@ -352,6 +451,23 @@ export class WebBatSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
           this.plugin.refreshSiteRules();
         }),
+      );
+
+    new Setting(containerEl)
+      .setName("Text-only zoom")
+      .setDesc(
+        "Makes the words bigger and leaves the layout width alone, unlike the page zoom that Ctrl+plus changes. Applies to the open page and to the next ones.",
+      )
+      .addSlider((slider) =>
+        slider
+          .setLimits(80, 200, 10)
+          .setValue(this.plugin.settings.textZoom)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.textZoom = value;
+            await this.plugin.saveSettings();
+            this.plugin.applyTextZoom();
+          }),
       );
 
     new Setting(containerEl)

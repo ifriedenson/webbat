@@ -30,6 +30,8 @@ import { startFixtureServer } from "./fixture-server.mjs";
 
 const ROOT = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const OUT = path.join(ROOT, "build", "audit");
+/** The version the vault is expected to load, taken from the shipped manifest. */
+const EXPECTED_VERSION = JSON.parse(await readFile(path.join(ROOT, "manifest.json"), "utf8")).version;
 const VAULT = path.join(OUT, "vault");
 const DOCS = path.join(ROOT, "docs");
 const CDP_PORT = Number(process.env.WEBBAT_CDP_PORT || 9333);
@@ -445,7 +447,7 @@ async function main() {
       })`),
     );
     assert(loaded.id === "webbat", `id was ${loaded.id}`);
-    assert(loaded.version === "0.5.0", `version was ${loaded.version}`);
+    assert(loaded.version === EXPECTED_VERSION, `version was ${loaded.version}, manifest says ${EXPECTED_VERSION}`);
     return `${loaded.name} ${loaded.version} (id ${loaded.id}, desktop only ${loaded.desktopOnly})`;
   });
   await check("Plugin", "The Chromium engine starts with the 0.5.0 capabilities", async () => {
@@ -1984,6 +1986,162 @@ async function main() {
     assert(/WebBat downloads/.test(result.save), `saved to ${result.save}`);
     assert(result.onDisk === true, `WebBat downloads/${result.name} is not on disk (state ${result.state})`);
     return `asked for a folder, wrote ${result.name} (${result.state}) under WebBat downloads/`;
+  });
+
+  // --------------------------------------------------------- 0.6.0 features
+  console.log("\nSite search, zoom, profiles and PDF");
+
+  await check("Site search", "Typing a site and pressing Tab searches inside that site", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        plugin.settings.siteSearch = 'en.wikipedia.org https://en.wikipedia.org/w/index.php?search={query}';
+        await plugin.saveSettings();
+        await view.navigate('${base}/a');
+        await new Promise((r) => setTimeout(r, 1200));
+        const input = view.contentEl.querySelector('.webbat-address');
+        input.focus();
+        input.value = 'en.wikipedia.org';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 300));
+        const chip = view.contentEl.querySelector('.webbat-site-chip');
+        const emptied = input.value === '';
+        input.value = 'water bat';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 300));
+        const row = (view.contentEl.querySelector('.webbat-suggest-item') || {}).textContent || '';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 700));
+        const url = view.activeTab().url;
+        await view.navigate('${base}/a');
+        await new Promise((r) => setTimeout(r, 700));
+        return JSON.stringify({ chip: chip ? chip.textContent : '', emptied, row, url });
+      })()`, 60000),
+    );
+    assert(result.chip === "en.wikipedia.org", `the chip says ${JSON.stringify(result.chip)}`);
+    assert(result.emptied === true, "the address bar kept the site name instead of emptying for the words");
+    assert(/search=water%20bat/.test(result.row), `the row is ${JSON.stringify(result.row)}`);
+    assert(/search=water%20bat/.test(result.url), `the tab went to ${result.url}`);
+    return `chip ${result.chip}, Enter opened ${result.url}`;
+  });
+
+  await check("Zoom", "Text-only zoom enlarges the words without changing the layout width", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const view = ${VIEW};
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 1600));
+        const host = view.hosts.get(view.activeTab().id);
+        const before = await host.pageSize();
+        plugin.settings.textZoom = 150;
+        await plugin.saveSettings();
+        plugin.applyTextZoom();
+        await new Promise((r) => setTimeout(r, 900));
+        const after = await host.pageSize();
+        plugin.settings.textZoom = 100;
+        await plugin.saveSettings();
+        plugin.applyTextZoom();
+        return JSON.stringify({ before, after });
+      })()`, 60000),
+    );
+    assert(result.after.height > result.before.height, `the document did not grow (${result.before.height} → ${result.after.height})`);
+    // The scrollbar a taller document brings takes ~15 px of client width; the
+    // layout itself must not narrow.
+    assert(result.after.width >= result.before.width - 20, `the width changed (${result.before.width} → ${result.after.width})`);
+    return `text 150 %: height ${Math.round(result.before.height)} → ${Math.round(result.after.height)}, width ${result.before.width} unchanged`;
+  });
+
+  await check("Zoom", "Pinch zoom scales the visual viewport and can be reset", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        view.pinchStep(1);
+        view.pinchStep(1);
+        await new Promise((r) => setTimeout(r, 500));
+        const up = view.pinchScale;
+        view.resetPinch();
+        await new Promise((r) => setTimeout(r, 400));
+        return JSON.stringify({ up, back: view.pinchScale });
+      })()`),
+    );
+    assert(result.up > 1, `pinch zoom stayed at ${result.up}`);
+    assert(result.back === 1, `reset left the scale at ${result.back}`);
+    return `pinch ${Math.round(result.up * 100)} %, then back to 100 %`;
+  });
+
+  await check("Profiles", "A profile gets its own partition, toolbar chip and history", async () => {
+    const result = JSON.parse(
+      await app(`(async () => {
+        const plugin = ${PLUGIN};
+        const before = plugin.hostOptions(false).partition;
+        plugin.settings.profiles = [...plugin.settings.profiles, { id: 'work', name: 'Work' }];
+        await plugin.saveSettings();
+        await plugin.setProfile('work');
+        await new Promise((r) => setTimeout(r, 1800));
+        await plugin.activate();
+        await new Promise((r) => setTimeout(r, 1200));
+        const view = plugin.activeView();
+        const label = view.contentEl.querySelector('.webbat-profile');
+        const rows = plugin.settings.history.filter((entry) => (entry.profile || 'default') === 'work').length;
+        const out = {
+          before,
+          after: plugin.hostOptions(false).partition,
+          label: label ? label.textContent : '',
+          rows,
+          active: plugin.settings.activeProfile
+        };
+        await plugin.setProfile('default');
+        await new Promise((r) => setTimeout(r, 1500));
+        return JSON.stringify(out);
+      })()`, 60000),
+    );
+    assert(result.active === "work", `the active profile is ${result.active}`);
+    assert(/webbat-profile-work/.test(result.after), `the partition is ${result.after}`);
+    assert(result.after !== result.before, "the new profile shares the default partition");
+    assert(result.label === "Work", `the toolbar chip says ${JSON.stringify(result.label)}`);
+    return `partition ${result.after}, chip ${result.label}, ${result.rows} history row(s)`;
+  });
+
+  await check("PDF", "A PDF opens in WebBat's own viewer, in the pane", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('${base}/doc.pdf'); return true; })()`, 40000);
+    const pages = await waitUntil(
+      `(() => { const n = document.querySelectorAll('.webbat-pdf-canvas').length; return n > 0 && n; })()`,
+      { timeoutMs: 40000, label: "a rendered PDF page" },
+    );
+    const tools = await app(`document.querySelectorAll('.webbat-pdf-tool').length`);
+    assert(tools >= 4, `${tools} tool button(s) in the viewer`);
+    return `${pages} page drawn, ${tools} tools (select, highlight, note, pen)`;
+  });
+
+  await check("PDF", "A form field in a PDF takes a value that is kept beside the file", async () => {
+    const close = await app(`(() => {
+      const button = document.querySelector('.webbat-pdf-modal .modal-close-button');
+      if (button) button.click();
+      return true;
+    })()`);
+    assert(close === true, "the viewer could not be closed");
+    await sleep(700);
+    await app(`(async () => { await ${VIEW}.navigate('${base}/form.pdf'); return true; })()`, 40000);
+    await waitUntil(`document.querySelector('.webbat-pdf-field')`, { timeoutMs: 40000, label: "a PDF form field" });
+    await app(`(() => {
+      const field = document.querySelector('.webbat-pdf-field');
+      field.value = 'Isaac';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    await sleep(1400);
+    const saved = await app(`(async () => {
+      const path = 'WebBat downloads/form.pdf.annotations.json';
+      if (!(await app.vault.adapter.exists(path))) return 'missing';
+      return await app.vault.adapter.read(path);
+    })()`);
+    assert(/"Isaac"/.test(saved), `the sidecar does not hold the value (${String(saved).slice(0, 160)})`);
+    await closeModals();
+    return "typed into the field, value kept in form.pdf.annotations.json";
   });
 
   // ---------------------------------------------------------- console health

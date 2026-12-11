@@ -79,7 +79,9 @@ export class BookmarksModal extends Modal {
     importButton.addEventListener("click", () => this.showImport());
 
     for (const { folder, count } of folderCounts(bookmarks)) {
-      const section = contentEl.createDiv({ cls: "webbat-bm-folder" });
+      // Not "webbat-bm-folder": that class is the bookmarks-bar chip, and its
+      // inline-flex box would squeeze every folder into one clipped line.
+      const section = contentEl.createDiv({ cls: "webbat-bm-section" });
       const head = section.createDiv({ cls: "webbat-bm-head" });
       head.createEl("h4", { text: folder });
       head.createSpan({ cls: "webbat-bm-count", text: `${count}` });

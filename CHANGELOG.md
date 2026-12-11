@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.0
+
+Four rows the parity pages still marked "cannot", and the visual standard they are proved against.
+The comparisons are in [docs/chrome-parity.md](docs/chrome-parity.md),
+[docs/firefox-parity.md](docs/firefox-parity.md) and [docs/safari-parity.md](docs/safari-parity.md);
+they agree again. The release notes are [docs/release-notes/0.6.0.md](docs/release-notes/0.6.0.md).
+
+### Added
+
+- Quick site search with per-site templates: a `site url-with-{query}` list in settings, and Tab in
+  the address bar to search inside the site you typed.
+- Text-only zoom, 80 %–200 %: the words grow and the layout width stays.
+- Pinch zoom through Chromium's visual viewport, so the page is magnified without being laid out
+  again.
+- Profiles: separate cookie, storage and history partitions, a picker in the toolbar, a new-profile
+  button, and history rows that carry their profile.
+- An internal PDF viewer (pdf.js) with form filling, highlight, note and freehand marks kept in a
+  sidecar JSON file beside the PDF.
+- `docs/visual-rig.md` and `scripts/visual/run.mjs`: the Obsidian-under-Xvfb walk every release is
+  proved with, and its screenshots.
+
+### Fixed
+
+- The release workflow published a commit list instead of the notes in `docs/release-notes/`; it now
+  uses `--notes-file` for `$VERSION.md`.
+- An aborted navigation (-3) could wipe the error of the load that replaced it, leaving a failed
+  page without its card.
+- A whole-page capture taken while the pane was still coming back from a dialog could come back
+  empty; it now waits for the view's box and retries a screenful once.
+- The bookmark manager put every folder on one clipped line, because its sections shared the
+  bookmarks-bar chip's class; each folder is now a section of its own in a wider dialog.
+- A download waiting for its folder question also reported "could not choose a save location"; the
+  notice is now quiet until the question is answered.
+- A failed page showed the reason twice, once in a banner that could be red on red; the card alone
+  says it now.
+- A long address in a start-page tile could widen the tile and run out of its box; it now ends in an
+  ellipsis.
+
 ## 0.5.0
 
 Every row the three parity pages still marked "later", and then a pass on the things that cost time

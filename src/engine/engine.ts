@@ -47,6 +47,16 @@ export interface PageHost {
   stop(): void;
   setZoom(zoom: number): number;
   getZoom(): number;
+  /**
+   * Text-only zoom: every element keeps its own box and multiplies its font
+   * size, so the words grow and the column width stays. 100 is off.
+   */
+  setTextZoom(percent: number): number;
+  /**
+   * Pinch zoom: the visual viewport is scaled, the page is laid out once and
+   * keeps its width. 1 is off.
+   */
+  setPinch(scale: number): number;
   find(text: string, forward: boolean, findNext: boolean): void;
   stopFind(): void;
   /** Read the page for clipping. Resolves null when the engine cannot read it. */

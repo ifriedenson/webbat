@@ -1,7 +1,7 @@
 {
   "name": "webbat",
-  "version": "0.5.0",
-  "description": "A real Chromium browser in a pane beside your notes, inside Obsidian.",
+  "version": "0.6.0",
+  "description": "A real Chromium browser in a pane beside your notes: pinnable tabs, profiles, site search with templates, text and pinch zoom, history, bookmark folders, an internal PDF viewer with forms and marks, night and reader mode, downloads, logins, printing and clipping pages into Markdown notes.",
   "main": "main.js",
   "private": true,
   "license": "MIT",
@@ -11,6 +11,7 @@
     "build": "npm run typecheck && node esbuild.config.mjs production",
     "test": "node scripts/run-tests.mjs",
     "verify": "node scripts/audit/run.mjs",
+    "visual": "node scripts/visual/run.mjs",
     "check": "npm run test && npm run build"
   },
   "devDependencies": {
@@ -18,5 +19,8 @@
     "esbuild": "^0.28.2",
     "obsidian": "^1.16.0",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.5.438"
   }
 }

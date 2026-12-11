@@ -72,7 +72,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Suggestions with keyboard selection (Up, Down, Enter) | Yes | Added in 0.5.0 |
 | Search-engine suggestions while typing | Yes, opt-in | Added in 0.3.0: off by default, DuckDuckGo only |
 | Choose the search engine | Yes, a picker: Google, DuckDuckGo, Bing or a custom template | Added in 0.5.0 |
-| Quick website search | No | Cannot: it needs a per-site search template the plugin cannot know; the address bar searches the web instead |
+| Quick website search | Yes: type the site, press Tab, type the words | Added in 0.6.0: the templates are a list in settings |
 | **Find on page** | | |
 | Find with a match count | Yes | Added in 0.3.0 |
 | Next and previous match, wrapping | Yes | Added in 0.3.0 |
@@ -88,8 +88,9 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | **Page zoom** | | |
 | Zoom in, zoom out, reset | Yes, 40 %–300 % | Added in 0.3.0 |
 | Per-site zoom that outlives the tab | Yes | Added in 0.3.1 |
-| Text-only zoom | No | Cannot: Chromium's zoom scales the whole page; there is no text-only zoom to call |
-| Pinch to zoom on a trackpad | No | Cannot: the native page view does not deliver Obsidian's gesture events |
+| Text-only zoom | Yes, 80 %–200 %, the words grow and the column keeps its width | Added in 0.6.0 |
+| Pinch to zoom on a trackpad | Yes, Chromium's visual viewport zoom | Added in 0.6.0 |
+| Profiles with their own cookies, storage and history | Yes, a picker in the toolbar | Added in 0.6.0 |
 | **Per-site settings** | | |
 | Block images for a site | Yes | Added in 0.3.0 |
 | Block scripts for a site | Yes | Added in 0.3.0 |
@@ -141,8 +142,8 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Save the page as a PDF | Yes, Chromium's print-to-PDF into the vault | Added in 0.4.0 |
 | View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
 | The viewer's own zoom, page and rotate controls | Yes, Chromium's | Added in 0.3.0 |
-| Annotate a PDF | No | Cannot: Chromium's viewer has no annotation API |
-| Fill a PDF form | No | Cannot: same reason |
+| Annotate a PDF | Yes: highlight, note and freehand, kept beside the file | Added in 0.6.0 |
+| Fill a PDF form | Yes, values kept beside the file | Added in 0.6.0 |
 | Open a PDF in Preview or Books | No | Cannot: the pane can hand a URL to the default browser, not to a chosen app |
 | **Share and copy** | | |
 | The macOS share sheet | No | Cannot: a plugin renderer cannot present the system share sheet |
@@ -211,7 +212,7 @@ does not have in a form a pane can copy.
 | Reading list or reader? | Both: a list to read later, and a reader view | Reader is not built in | Both, as separate things: the list holds URLs, reader reformats the page |
 | Private browsing | A separate private window | A separate incognito window | Neither: a private tab on a throwaway partition. A plugin cannot open a window |
 | Downloads | A toolbar button and a popover | A downloads page and a bubble | Chrome's model: a panel with pause, resume and clear |
-| PDF viewer | PDFKit, with annotation | Chromium's viewer | Chromium's viewer, because that is what the engine has |
+| PDF viewer | PDFKit, with annotation | Chromium's viewer | WebBat's own pdf.js viewer, with forms and marks kept beside the file |
 | Where passwords come from | iCloud Keychain | Google Password Manager | Neither: an opt-in plain-text entry in the vault's plugin data |
 | Extensions | Safari extensions and content blockers | Chrome Web Store | Neither: no extension APIs in a plugin renderer |
 | Sync | iCloud | A Google account | Neither: the vault is the only carrier, and it has no server |

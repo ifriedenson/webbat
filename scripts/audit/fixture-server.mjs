@@ -16,6 +16,23 @@ const PNG = Buffer.from(
 );
 
 /** The smallest PDF that has a page with text on it. */
+// A one-page PDF with a text field, for the internal viewer's form filling. It
+// has no cross-reference table: pdf.js rebuilds one, which is also what makes
+// this a fair test of a PDF that arrives half-formed.
+const FORM_PDF = `%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >> endobj
+4 0 obj << /Length 74 >> stream
+BT /F1 16 Tf 30 250 Td (WebBat form fixture) Tj ET
+endstream
+endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [30 170 300 198] /F 4 /P 3 0 R /DA (/Helv 12 Tf 0 g) /MaxLen 40 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF
+`;
+
 const PDF = `%PDF-1.4
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -130,6 +147,29 @@ export async function startFixtureServer() {
       return;
     }
 
+    if (url.pathname === "/slowpage") {
+      // A page that arrives in pieces, so the pane has a load to show.
+      const body = Buffer.from(
+        PAGE("Slow page — WebBat fixture", `<h1>Slow page</h1><p>This page arrives one piece at a time.</p>`),
+      );
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Length": String(body.length),
+      });
+      let at = 0;
+      const timer = setInterval(() => {
+        if (at >= body.length) {
+          clearInterval(timer);
+          response.end();
+          return;
+        }
+        response.write(body.subarray(at, at + 8));
+        at += 8;
+      }, 90);
+      request.on("close", () => clearInterval(timer));
+      return;
+    }
+
     if (url.pathname === "/pixel.png") {
       response.writeHead(200, { "Content-Type": "image/png", "Content-Length": String(PNG.length) });
       response.end(PNG);
@@ -142,6 +182,14 @@ export async function startFixtureServer() {
       return;
     }
 
+    if (url.pathname === "/form.pdf") {
+      response.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(Buffer.byteLength(FORM_PDF)),
+      });
+      response.end(FORM_PDF);
+      return;
+    }
     if (url.pathname === "/doc.pdf") {
       response.writeHead(200, {
         "Content-Type": "application/pdf",

@@ -334,8 +334,11 @@ input.webbat-find-input {
 .webbat-banner {
   padding: 6px 10px;
   font-size: var(--font-ui-smaller);
-  color: var(--text-error);
+  /* Normal text on the error tint: red on red is unreadable in a theme whose
+     error background is a solid colour. The left rule keeps the warning look. */
+  color: var(--text-normal);
   background: var(--background-modifier-error);
+  border-left: 3px solid var(--text-error);
   border-bottom: 1px solid var(--background-modifier-border);
   flex: 0 0 auto;
   overflow-wrap: anywhere;
@@ -424,6 +427,9 @@ input.webbat-start-input {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* A long URL must not widen the tile past its column: the two lines below
+     then end in an ellipsis instead of running out of the box. */
+  min-width: 0;
   padding: 7px 9px;
   text-align: left;
   border: 1px solid var(--background-modifier-border);
@@ -441,6 +447,8 @@ input.webbat-start-input {
 }
 
 .webbat-start-link-title {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -449,6 +457,8 @@ input.webbat-start-input {
 }
 
 .webbat-start-link-url {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -985,7 +995,12 @@ input.webbat-start-input {
 }
 
 /* Bookmark manager. */
-.webbat-bm-folder {
+.modal.webbat-bookmarks-modal {
+  /* A row carries a title, an address, a folder field and two buttons. */
+  width: min(760px, 92vw);
+}
+
+.webbat-bm-section {
   margin-top: 14px;
 }
 
@@ -1248,4 +1263,72 @@ input.webbat-start-input {
 
 .webbat-tasks-end:hover {
   color: var(--text-error);
+}
+
+/* ------------------------------------------------- site search and profiles */
+
+.webbat-site-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin-right: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.webbat-site-chip.is-hidden {
+  display: none;
+}
+
+.webbat-address-shell.is-site-search {
+  display: flex;
+  align-items: center;
+}
+
+.webbat-profile {
+  max-width: 92px;
+  height: 26px;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  cursor: pointer;
+}
+
+.webbat-profile:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.webbat-profile-new input {
+  width: 100%;
+  margin: 8px 0;
+}
+
+.webbat-settings-textarea {
+  width: 100%;
+  min-width: 260px;
+  min-height: 90px;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+/* A template list needs the whole row, not the narrow control column. */
+.setting-item:has(.webbat-settings-textarea) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.setting-item:has(.webbat-settings-textarea) .setting-item-control {
+  width: 100%;
 }

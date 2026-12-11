@@ -768,6 +768,28 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
     });
   }
 
+  // Runs in the page. Sizes are read first, then written, so nesting adds no
+  // compounding, and a reset returns every element to its own rule.
+  var TEXT_ZOOM_SCRIPT = "(function (percent) {" +
+    "var factor = percent / 100;" +
+    "var all = document.querySelectorAll('body, body *');" +
+    "var bases = [];" +
+    "for (var i = 0; i < all.length; i++) {" +
+    "var saved = all[i].getAttribute('data-webbat-font');" +
+    "bases.push(saved === null ? window.getComputedStyle(all[i]).fontSize : saved);" +
+    "}" +
+    "for (var j = 0; j < all.length; j++) {" +
+    "var el = all[j];" +
+    "var text = bases[j];" +
+    "var size = parseFloat(text) || 0;" +
+    "if (!size) { continue; }" +
+    "if (el.getAttribute('data-webbat-font') === null) { el.setAttribute('data-webbat-font', text); }" +
+    "if (factor === 1) { el.style.removeProperty('font-size'); }" +
+    "else { el.style.setProperty('font-size', (size * factor) + 'px', 'important'); }" +
+    "}" +
+    "return true;" +
+    "})";
+
   function createHost(winId, options) {
     var win = BrowserWindow.fromId(winId);
     if (!win) { throw new Error("WebBat: Obsidian window " + winId + " was not found"); }
@@ -819,6 +841,9 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
     hosts.set(id, entry);
 
     try { view.setBackgroundColor("#ffffff"); } catch (e) {}
+    // Pinch-to-zoom is Chromium's own visual zoom: the page is not laid out
+    // again, so the reading column keeps the width it had.
+    try { wc.setVisualZoomLevelLimits(1, 5).catch(function () {}); } catch (e) {}
 
     wc.setWindowOpenHandler(function (details) {
       // A popup has no window of its own here; the pane opens the URL as a tab
@@ -965,6 +990,39 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       try { entry.wc.setZoomFactor(clamped); } catch (e) {}
       entry.zoom = clamped;
       return clamped;
+    },
+
+    /**
+     * Text-only zoom. The base size of each element is read in one pass before
+     * any is written, otherwise a parent's new size would change a child's
+     * computed size and the sizes would compound down the tree.
+     */
+    setTextZoom: function (hostId, percent) {
+      var entry = withHost(hostId);
+      if (!entry) { return 100; }
+      var value = Math.min(250, Math.max(50, Math.round(Number(percent) || 100)));
+      var script = entry.wc.executeJavaScript(TEXT_ZOOM_SCRIPT + "(" + value + ")", false);
+      script.catch(function () {});
+      return value;
+    },
+
+    /**
+     * Pinch zoom, through DevTools' page scale: the visual viewport is
+     * magnified and the page keeps the layout it was rendered with.
+     */
+    setPinch: function (hostId, scale) {
+      var entry = withHost(hostId);
+      if (!entry) { return 1; }
+      var value = Math.min(5, Math.max(1, Number(scale) || 1));
+      try {
+        var dbg = entry.wc.debugger;
+        if (!dbg.isAttached()) { dbg.attach("1.3"); }
+        dbg.sendCommand("Emulation.setPageScaleFactor", { pageScaleFactor: value }).catch(function () {});
+      } catch (e) {
+        return entry.pinch || 1;
+      }
+      entry.pinch = value;
+      return value;
     },
 
     find: function (hostId, text, forward, findNext) {

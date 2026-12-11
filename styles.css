@@ -700,3 +700,216 @@ input.webbat-start-input {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Start page: favourites, frequently visited, reading list. */
+.webbat-start-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.webbat-start-more {
+  background: none;
+  border: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+  padding: 0;
+}
+
+.webbat-start-more:hover {
+  text-decoration: underline;
+}
+
+/* Reading list. */
+.webbat-reading-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-reading-row.is-unread .webbat-reading-title {
+  font-weight: 600;
+}
+
+.webbat-reading-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.webbat-reading-title {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: var(--text-normal);
+  cursor: pointer;
+  font-size: var(--font-ui-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-reading-title:hover {
+  color: var(--text-accent);
+}
+
+.webbat-reading-url {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-reading-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.webbat-reading-footer {
+  margin-top: 12px;
+}
+
+/* Tab overview. */
+.webbat-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.webbat-overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary-alt);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.webbat-overview-card:hover {
+  border-color: var(--interactive-accent);
+}
+
+.webbat-overview-card.is-active {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.webbat-overview-card.is-private {
+  border-style: dashed;
+}
+
+.webbat-overview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.webbat-overview-favicon {
+  display: flex;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: var(--text-muted);
+}
+
+.webbat-overview-favicon img {
+  width: 16px;
+  height: 16px;
+}
+
+.webbat-overview-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-small);
+}
+
+.webbat-overview-url {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tab groups. */
+.webbat-groups-form {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.webbat-groups-name {
+  flex: 1;
+}
+
+.webbat-groups-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-groups-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.webbat-groups-title {
+  font-weight: 600;
+}
+
+.webbat-groups-urls {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webbat-groups-actions {
+  display: flex;
+  gap: 4px;
+}
+
+/* Keyboard shortcuts. */
+.webbat-shortcuts-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+.webbat-shortcuts-table th,
+.webbat-shortcuts-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.webbat-shortcuts-table kbd {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  background: var(--background-primary-alt);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 1px 5px;
+}

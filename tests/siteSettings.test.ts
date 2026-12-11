@@ -124,3 +124,36 @@ describe("sanitizeSiteRules", () => {
     assert.equal(cleaned["example.com"].dark, false);
   });
 });
+
+describe("per-site zoom", () => {
+  it("keeps a zoom rule and reports it in one sentence", () => {
+    const rules = writeRules({}, "https://example.com/page", { ...EMPTY_RULES, zoom: 1.25 });
+    assert.equal(rules["example.com"].zoom, 1.25);
+    assert.match(describeRules(rules["example.com"]), /zoom 125%/);
+  });
+
+  it("counts a zoom alone as a real override", () => {
+    assert.equal(hasAnyRule({ ...EMPTY_RULES, zoom: 1.5 }), true);
+    assert.equal(hasAnyRule({ ...EMPTY_RULES }), false);
+    assert.deepEqual(hostsWithRules({ "a.example": { ...EMPTY_RULES, zoom: 0.8 } }), ["a.example"]);
+  });
+
+  it("drops the host again when the zoom goes back to 100 %", () => {
+    const zoomed = writeRules({}, "a.example", { ...EMPTY_RULES, zoom: 1.4 });
+    const reset = writeRules(zoomed, "a.example", { ...EMPTY_RULES, zoom: 0 });
+    assert.deepEqual(reset, {});
+  });
+
+  it("sanitizes a saved zoom and rejects nonsense", () => {
+    const cleaned = sanitizeSiteRules({
+      "a.example": { zoom: 1.3 },
+      "b.example": { zoom: 9 },
+      "c.example": { zoom: "big" },
+      "d.example": { zoom: 1 },
+    });
+    assert.equal(cleaned["a.example"].zoom, 1.3);
+    assert.equal(cleaned["b.example"], undefined);
+    assert.equal(cleaned["c.example"], undefined);
+    assert.equal(cleaned["d.example"], undefined);
+  });
+});

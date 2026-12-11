@@ -134,7 +134,10 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
  * original body so the second call can put it back. A reload also ends reader
  * mode, because the saved copy lives only in the page's own memory.
  */
-export const PAGE_READER_SCRIPT = String.raw`(function () {
+export const PAGE_READER_SCRIPT = String.raw`(function (options) {
+  var opts = options || {};
+  var fontSize = Number(opts.fontSize) > 0 ? Math.min(28, Math.max(14, Number(opts.fontSize))) : 19;
+  var width = Number(opts.width) > 0 ? Math.min(1000, Math.max(420, Number(opts.width))) : 672;
   var state = window.__webbatReader;
   if (state && state.on) {
     try {
@@ -180,7 +183,7 @@ export const PAGE_READER_SCRIPT = String.raw`(function () {
 
   var frame = document.createElement("div");
   frame.setAttribute("data-webbat-reader", "1");
-  frame.style.cssText = "max-width:42rem;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:19px;line-height:1.7;color:#1b1b1b;background:#fbfbf8;";
+  frame.style.cssText = "max-width:" + width + "px;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:" + fontSize + "px;line-height:1.7;color:#1b1b1b;background:#fbfbf8;";
   var heading = document.createElement("h1");
   heading.textContent = String(document.title || "");
   heading.style.cssText = "font-size:1.9rem;line-height:1.25;margin:0 0 1.5rem;";
@@ -980,10 +983,10 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       });
     },
 
-    reader: function (hostId) {
+    reader: function (hostId, options) {
       var entry = withHost(hostId);
       if (!entry) { return false; }
-      entry.wc.executeJavaScript("(" + readerScript + ")()", false).then(function (on) {
+      entry.wc.executeJavaScript("(" + readerScript + ")(" + JSON.stringify(options || {}) + ")", false).then(function (on) {
         entry.readerOn = !!on;
         push({ type: "reader", hostId: hostId, on: !!on });
       }).catch(function () {

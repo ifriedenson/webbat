@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, type WorkspaceLeaf, debounce } from "obsidian";
+import { Notice, Platform, Plugin, type Hotkey, type WorkspaceLeaf, debounce } from "obsidian";
 import { PERMISSION_LABELS, PLUGIN_NAME, START_URL, VIEW_TYPE_WEBBAT } from "./constants";
 import { ChromiumEngine } from "./engine/chromium";
 import { createFrameEngine } from "./engine/iframe";
@@ -6,7 +6,9 @@ import type { BrowserEngine, HostOptions } from "./engine/engine";
 import { sanitizeHistory } from "./core/history";
 import { sanitizeBookmarks } from "./core/bookmarks";
 import { sanitizeDownloads } from "./core/downloads";
-import { sanitizeSiteRules, rulesFor, writeRules } from "./core/siteSettings";
+import { sanitizeSiteRules, rulesFor, writeRules, hostKey } from "./core/siteSettings";
+import { sanitizeReadingList } from "./core/readingList";
+import { sanitizeTabGroups } from "./core/tabGroups";
 import { sanitizeLogins, saveLogin, originLabel, originKey } from "./core/logins";
 import { DEFAULT_SETTINGS, WebBatSettingTab, type WebBatSettings } from "./settings";
 import type { SiteRules } from "./types";
@@ -124,6 +126,27 @@ export default class WebBatPlugin extends Plugin {
 
   rulesForUrl(url: string): SiteRules {
     return rulesFor(this.settings.siteRules, url);
+  }
+
+  /** The zoom saved for this page's host, or 0 when the site has none. */
+  siteZoom(url: string): number {
+    return rulesFor(this.settings.siteRules, url).zoom;
+  }
+
+  /**
+   * Save the zoom for a host so it outlives the tab.
+   *
+   * 100 % is stored as "no zoom" so a site that was zoomed and then reset
+   * leaves no rule behind.
+   */
+  setSiteZoom(url: string, zoom: number): void {
+    const host = hostKey(url);
+    if (!host) return;
+    const current = rulesFor(this.settings.siteRules, url);
+    const saved = Math.abs(zoom - 1) < 0.001 ? 0 : Math.round(zoom * 100) / 100;
+    if (current.zoom === saved) return;
+    this.settings.siteRules = writeRules(this.settings.siteRules, host, { ...current, zoom: saved });
+    this.saveDebounced();
   }
 
   private handleEngineEvent(event: EngineEvent): void {
@@ -362,10 +385,16 @@ export default class WebBatPlugin extends Plugin {
   // -------------------------------------------------------------- commands
 
   private registerCommands(): void {
-    const viewCommand = (id: string, name: string, action: (view: WebBatView) => void): void => {
+    const viewCommand = (
+      id: string,
+      name: string,
+      action: (view: WebBatView) => void,
+      hotkeys?: Hotkey[],
+    ): void => {
       this.addCommand({
         id,
         name,
+        hotkeys,
         checkCallback: (checking) => {
           if (!Platform.isDesktopApp) return false;
           if (checking) return true;
@@ -379,7 +408,12 @@ export default class WebBatPlugin extends Plugin {
 
     viewCommand("open-pane", `${PLUGIN_NAME}: open browser pane`, () => {});
     viewCommand("new-tab", `${PLUGIN_NAME}: new tab`, (view) => void view.newTab());
-    viewCommand("new-private-tab", `${PLUGIN_NAME}: new private tab`, (view) => void view.newPrivateTab());
+    viewCommand(
+      "new-private-tab",
+      `${PLUGIN_NAME}: new private tab`,
+      (view) => void view.newPrivateTab(),
+      [{ modifiers: ["Mod", "Shift"], key: "p" }],
+    );
     viewCommand("close-tab", `${PLUGIN_NAME}: close tab`, (view) => void view.closeActiveTab());
     viewCommand("duplicate-tab", `${PLUGIN_NAME}: duplicate tab`, (view) => void view.duplicateActiveTab());
     viewCommand("pin-tab", `${PLUGIN_NAME}: pin or unpin tab`, (view) => view.pinActiveTab());
@@ -395,37 +429,93 @@ export default class WebBatPlugin extends Plugin {
     viewCommand("hard-reload", `${PLUGIN_NAME}: reload without cache`, (view) => view.hardReload());
     viewCommand("stop", `${PLUGIN_NAME}: stop loading`, (view) => view.stop());
     viewCommand("home", `${PLUGIN_NAME}: go home`, (view) => void view.goHome());
-    viewCommand("focus-address", `${PLUGIN_NAME}: focus address bar`, (view) =>
-      view.focusAddressBar(),
+    viewCommand(
+      "focus-address",
+      `${PLUGIN_NAME}: focus address bar`,
+      (view) => view.focusAddressBar(),
+      [{ modifiers: ["Mod", "Shift"], key: "u" }],
     );
-    viewCommand("find", `${PLUGIN_NAME}: find in page`, (view) => view.openFind());
+    viewCommand(
+      "find",
+      `${PLUGIN_NAME}: find in page`,
+      (view) => view.openFind(),
+      [{ modifiers: ["Mod", "Shift"], key: "f" }],
+    );
     viewCommand("find-next", `${PLUGIN_NAME}: find next match`, (view) => view.findNext());
     viewCommand("find-previous", `${PLUGIN_NAME}: find previous match`, (view) => view.findPrevious());
     viewCommand("zoom-in", `${PLUGIN_NAME}: zoom in`, (view) => view.zoomIn());
     viewCommand("zoom-out", `${PLUGIN_NAME}: zoom out`, (view) => view.zoomOut());
     viewCommand("zoom-reset", `${PLUGIN_NAME}: reset zoom`, (view) => view.resetZoom());
-    viewCommand("bookmark", `${PLUGIN_NAME}: bookmark this page`, (view) =>
-      view.toggleBookmark(),
+    viewCommand(
+      "bookmark",
+      `${PLUGIN_NAME}: bookmark this page`,
+      (view) => view.toggleBookmark(),
+      [{ modifiers: ["Mod", "Shift"], key: "b" }],
     );
+    viewCommand(
+      "reading-list",
+      `${PLUGIN_NAME}: show the reading list`,
+      (view) => view.showReadingList(),
+    );
+    viewCommand(
+      "save-to-reading-list",
+      `${PLUGIN_NAME}: save this page to the reading list`,
+      (view) => view.toggleReadingList(),
+      [{ modifiers: ["Mod", "Shift"], key: "l" }],
+    );
+    viewCommand(
+      "tab-overview",
+      `${PLUGIN_NAME}: tab overview`,
+      (view) => view.showTabOverview(),
+      [{ modifiers: ["Mod", "Shift"], key: "o" }],
+    );
+    viewCommand(
+      "tab-groups",
+      `${PLUGIN_NAME}: tab groups`,
+      (view) => view.showTabGroups(),
+      [{ modifiers: ["Mod", "Shift"], key: "g" }],
+    );
+    viewCommand("shortcuts", `${PLUGIN_NAME}: keyboard shortcuts`, (view) => view.showShortcuts());
     viewCommand("bookmarks", `${PLUGIN_NAME}: show bookmarks`, (view) => view.showBookmarks());
     viewCommand("bookmarks-bar", `${PLUGIN_NAME}: show or hide the bookmarks bar`, (view) =>
       view.toggleBookmarksBar(),
     );
-    viewCommand("history", `${PLUGIN_NAME}: show history`, (view) => view.showHistory());
-    viewCommand("downloads", `${PLUGIN_NAME}: show downloads`, (view) => view.showDownloads());
+    viewCommand(
+      "history",
+      `${PLUGIN_NAME}: show history`,
+      (view) => view.showHistory(),
+      [{ modifiers: ["Mod", "Shift"], key: "h" }],
+    );
+    viewCommand(
+      "downloads",
+      `${PLUGIN_NAME}: show downloads`,
+      (view) => view.showDownloads(),
+      [{ modifiers: ["Mod", "Shift"], key: "j" }],
+    );
     viewCommand("site-settings", `${PLUGIN_NAME}: site settings for this page`, (view) =>
       view.showSiteSettings(),
     );
-    viewCommand("toggle-dark", `${PLUGIN_NAME}: night mode for this page`, (view) =>
-      view.toggleDark(),
+    viewCommand(
+      "toggle-dark",
+      `${PLUGIN_NAME}: night mode for this page`,
+      (view) => view.toggleDark(),
+      [{ modifiers: ["Mod", "Shift"], key: "d" }],
     );
-    viewCommand("reader", `${PLUGIN_NAME}: reader mode`, (view) => view.toggleReader());
+    viewCommand(
+      "reader",
+      `${PLUGIN_NAME}: reader mode`,
+      (view) => view.toggleReader(),
+      [{ modifiers: ["Mod", "Shift"], key: "r" }],
+    );
     viewCommand("screenshot", `${PLUGIN_NAME}: capture this page`, (view) => void view.capturePage());
     viewCommand("send-to-note", `${PLUGIN_NAME}: send this page to a note`, (view) =>
       void view.clip("page"),
     );
-    viewCommand("copy-markdown", `${PLUGIN_NAME}: copy page text as Markdown`, (view) =>
-      void view.copyPageMarkdown(),
+    viewCommand(
+      "copy-markdown",
+      `${PLUGIN_NAME}: copy page text as Markdown`,
+      (view) => void view.copyPageMarkdown(),
+      [{ modifiers: ["Mod", "Shift"], key: "m" }],
     );
     viewCommand("open-external", `${PLUGIN_NAME}: open page in default browser`, (view) =>
       view.openExternalCurrent(),
@@ -468,6 +558,16 @@ export default class WebBatPlugin extends Plugin {
     merged.downloads = sanitizeDownloads(merged.downloads);
     merged.logins = sanitizeLogins(merged.logins);
     merged.siteRules = sanitizeSiteRules(merged.siteRules);
+    merged.readingList = sanitizeReadingList(merged.readingList);
+    merged.tabGroups = sanitizeTabGroups(merged.tabGroups);
+    merged.readerFontSize =
+      typeof merged.readerFontSize === "number" && Number.isFinite(merged.readerFontSize)
+        ? Math.min(28, Math.max(14, Math.round(merged.readerFontSize)))
+        : DEFAULT_SETTINGS.readerFontSize;
+    merged.readerWidth =
+      typeof merged.readerWidth === "number" && Number.isFinite(merged.readerWidth)
+        ? Math.min(1000, Math.max(420, Math.round(merged.readerWidth)))
+        : DEFAULT_SETTINGS.readerWidth;
     merged.session = Array.isArray(merged.session)
       ? merged.session.filter((url): url is string => typeof url === "string")
       : [];

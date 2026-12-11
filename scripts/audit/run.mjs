@@ -435,7 +435,7 @@ async function main() {
 
   // ------------------------------------------------------------------- plugin
   console.log("\nPlugin");
-  await check("Plugin", "WebBat 0.3.0 loads as a community plugin", async () => {
+  await check("Plugin", "WebBat 0.3.1 loads as a community plugin", async () => {
     const loaded = JSON.parse(
       await app(`JSON.stringify({
         name: ${PLUGIN}.manifest.name,
@@ -445,10 +445,10 @@ async function main() {
       })`),
     );
     assert(loaded.id === "webbat", `id was ${loaded.id}`);
-    assert(loaded.version === "0.3.0", `version was ${loaded.version}`);
+    assert(loaded.version === "0.3.1", `version was ${loaded.version}`);
     return `${loaded.name} ${loaded.version} (id ${loaded.id}, desktop only ${loaded.desktopOnly})`;
   });
-  await check("Plugin", "The Chromium engine starts with the 0.3.0 capabilities", async () => {
+  await check("Plugin", "The Chromium engine starts with the 0.3.1 capabilities", async () => {
     const engine = JSON.parse(
       await app(`JSON.stringify({
         kind: ${PLUGIN}.engine.kind,
@@ -1126,6 +1126,211 @@ async function main() {
     return `PDF document at ${parsed.url} (embed ${parsed.embed}, text "${parsed.text.replace(/\s+/g, " ")}"), not downloaded`;
   });
 
+  // ---------------------------------------------------------- Safari parity
+  console.log("\nSafari parity");
+
+  await check("Reading list", "A page can be saved to the reading list and read later", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('${alpha}'); })()`, 20000);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the page to load" });
+    await app(`(() => { ${PLUGIN}.settings.readingList = []; return true; })()`);
+    await app(`(() => { ${VIEW}.toggleReadingList(); return true; })()`);
+    const saved = JSON.parse(
+      await app(`JSON.stringify({
+        list: ${PLUGIN}.settings.readingList,
+        unread: ${PLUGIN}.settings.readingList.filter((entry) => !entry.read).length
+      })`),
+    );
+    assert(saved.list.length === 1, `the reading list holds ${saved.list.length} entries`);
+    assert(saved.list[0].url === alpha, `the saved url is ${saved.list[0].url}`);
+    assert(saved.unread === 1, `unread count is ${saved.unread}`);
+    await app(`(async () => { ${VIEW}.showReadingList(); })()`);
+    await sleep(600);
+    const rows = await app(`document.querySelectorAll('.webbat-reading-row').length`);
+    assert(rows === 1, `the reading list modal shows ${rows} rows`);
+    const file = await shot("reading-list.png", ".webbat-reading-modal");
+    await closeModals();
+    return `saved ${saved.list[0].title || saved.list[0].url}, 1 unread, 1 row in the modal; docs/${file}`;
+  });
+
+  await check("Reading list", "The start page shows favourites, frequent pages and the reading list", async () => {
+    await app(`(async () => { await ${VIEW}.navigate('about:blank'); })()`, 20000);
+    await sleep(600);
+    const sections = JSON.parse(
+      await app(`JSON.stringify(Array.from(document.querySelectorAll('.webbat-start-section h4')).map((el) => el.textContent.trim()))`),
+    );
+    assert(sections.includes("Reading list"), `the start page sections are ${JSON.stringify(sections)}`);
+    assert(sections.includes("Frequently visited"), `no frequently visited section: ${JSON.stringify(sections)}`);
+    // The clip checks left a note tab active, so bring the pane forward before
+    // the screenshot: the start page is inside the pane, not in the window.
+    await app(`(() => { app.workspace.setActiveLeaf(${VIEW}.leaf, { focus: true }); return true; })()`);
+    await sleep(900);
+    const file = await shot("start-page.png");
+    return `sections ${JSON.stringify(sections)}; docs/${file}`;
+  });
+
+  await check("Tab overview", "Every open tab appears as a card and a card switches tabs", async () => {
+    await app(`(async () => {
+      const view = ${VIEW};
+      await view.newTab('${alpha}', false);
+      await view.newTab('${beta}', false);
+      view.showTabOverview();
+    })()`, 30000);
+    await sleep(700);
+    const before = JSON.parse(
+      await app(`JSON.stringify({
+        cards: document.querySelectorAll('.webbat-overview-card').length,
+        tabs: ${VIEW}.getTabs().length,
+        active: ${VIEW}.getActiveTab().url
+      })`),
+    );
+    assert(before.cards === before.tabs, `${before.cards} cards for ${before.tabs} tabs`);
+    const file = await shot("tab-overview.png", ".webbat-overview-modal");
+    await app(`(() => { document.querySelectorAll('.webbat-overview-card')[0].click(); return true; })()`);
+    await sleep(500);
+    const after = await app(`${VIEW}.getActiveTab().url`);
+    assert(after !== before.active, `the active tab did not change: still ${after}`);
+    return `${before.cards} cards for ${before.tabs} tabs, click switched to ${after}; docs/${file}`;
+  });
+
+  await check("Tab groups", "The open tabs can be saved as a group and opened again", async () => {
+    await app(`(async () => {
+      const view = ${VIEW};
+      ${PLUGIN}.settings.tabGroups = [];
+      view.showTabGroups();
+    })()`, 20000);
+    await sleep(600);
+    await app(`(() => {
+      const input = document.querySelector('.webbat-groups-name');
+      input.value = 'Work';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.webbat-groups-form .mod-cta').click();
+      return true;
+    })()`);
+    await sleep(600);
+    const saved = JSON.parse(
+      await app(`JSON.stringify(${PLUGIN}.settings.tabGroups)`),
+    );
+    assert(saved.length === 1 && saved[0].name === "Work", `saved groups: ${JSON.stringify(saved)}`);
+    assert(saved[0].urls.length >= 2, `the group holds ${saved[0].urls.length} urls`);
+    const file = await shot("tab-groups.png", ".webbat-groups-modal");
+    await closeModals();
+    await app(`(async () => { await ${VIEW}.openTabGroup('Work'); })()`, 40000);
+    await sleep(800);
+    const reopened = JSON.parse(
+      await app(`JSON.stringify({
+        tabs: ${VIEW}.getTabs().map((tab) => tab.url),
+        group: ${PLUGIN}.settings.tabGroups[0].urls
+      })`),
+    );
+    for (const url of reopened.group) {
+      assert(reopened.tabs.includes(url), `the group url ${url} is not open: ${JSON.stringify(reopened.tabs)}`);
+    }
+    return `group "Work" with ${saved[0].urls.length} pages saved and reopened; docs/${file}`;
+  });
+
+  await check("Page zoom", "A zoom set on a site is kept for the next tab on that site", async () => {
+    await app(`(async () => {
+      const view = ${VIEW};
+      await view.navigate('${alpha}');
+      await new Promise((r) => setTimeout(r, 800));
+      view.zoomIn();
+      view.zoomIn();
+    })()`, 30000);
+    await sleep(600);
+    const zoomed = JSON.parse(
+      await app(`JSON.stringify({ tab: ${VIEW}.getActiveTab().zoom, saved: ${PLUGIN}.siteZoom('${alpha}') })`),
+    );
+    assert(zoomed.tab > 1, `the tab zoom is ${zoomed.tab}`);
+    assert(Math.abs(zoomed.saved - zoomed.tab) < 0.001, `the site zoom is ${zoomed.saved}, the tab is ${zoomed.tab}`);
+    await app(`(async () => { await ${VIEW}.newTab('${alpha}', true); })()`, 30000);
+    await waitUntil(`${VIEW}.getActiveTab().loading === false`, { label: "the second tab to load" });
+    await sleep(500);
+    const fresh = await app(`${VIEW}.getActiveTab().zoom`);
+    assert(Math.abs(fresh - zoomed.tab) < 0.001, `the new tab opened at ${fresh}, not ${zoomed.tab}`);
+    await app(`(() => { ${VIEW}.resetZoom(); return true; })()`);
+    await sleep(300);
+    const cleared = await app(`${PLUGIN}.siteZoom('${alpha}')`);
+    assert(cleared === 0, `reset left a saved zoom of ${cleared}`);
+    return `zoom ${Math.round(zoomed.tab * 100)}% saved for the host, a new tab opened at ${Math.round(fresh * 100)}%, reset cleared it`;
+  });
+
+  await check("Reader", "Reader mode uses the text size and column width from settings", async () => {
+    const measured = JSON.parse(
+      await app(`(async () => {
+        const view = ${VIEW};
+        const plugin = ${PLUGIN};
+        const before = { size: plugin.settings.readerFontSize, width: plugin.settings.readerWidth };
+        plugin.settings.readerFontSize = 24;
+        plugin.settings.readerWidth = 520;
+        await view.navigate('${base}/article');
+        await new Promise((r) => setTimeout(r, 1200));
+        view.toggleReader();
+        await new Promise((r) => setTimeout(r, 1200));
+        const frame = document.querySelector('[data-webbat-reader]');
+        const remote = require('@electron/remote');
+        const wc = remote.webContents.getAllWebContents().find((item) => String(item.getURL()).startsWith('${base}/article'));
+        const style = wc ? await wc.executeJavaScript('(function () { var el = document.querySelector("[data-webbat-reader]"); if (!el) return null; var cs = getComputedStyle(el); return { size: cs.fontSize, width: cs.maxWidth }; })()') : null;
+        view.toggleReader();
+        await new Promise((r) => setTimeout(r, 800));
+        plugin.settings.readerFontSize = before.size;
+        plugin.settings.readerWidth = before.width;
+        return JSON.stringify({ style, frame: !!frame });
+      })()`, 60000),
+    );
+    assert(measured.style, "reader mode did not produce a reader frame");
+    assert(measured.style.size === "24px", `the reader text is ${measured.style.size}`);
+    assert(measured.style.width === "520px", `the reader column is ${measured.style.width}`);
+    return `reader frame at ${measured.style.size} text in a ${measured.style.width} column, then turned off`;
+  });
+
+  await check("Downloads", "Finished downloads can be cleared from the panel", async () => {
+    const before = JSON.parse(
+      await app(`JSON.stringify({
+        total: ${PLUGIN}.settings.downloads.length,
+        finished: ${PLUGIN}.settings.downloads.filter((item) => item.state === 'completed' || item.state === 'cancelled').length
+      })`),
+    );
+    assert(before.finished > 0, "there is no finished download to clear");
+    await app(`(async () => { ${PLUGIN}.openDownloads(); })()`);
+    await sleep(600);
+    const clicked = await app(`(() => {
+      const button = Array.from(document.querySelectorAll('.webbat-downloads-modal button')).find((el) => el.textContent.trim() === 'Clear finished');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    assert(clicked === true, "the panel has no Clear finished button");
+    await sleep(700);
+    const after = JSON.parse(
+      await app(`JSON.stringify({
+        total: ${PLUGIN}.settings.downloads.length,
+        finished: ${PLUGIN}.settings.downloads.filter((item) => item.state === 'completed' || item.state === 'cancelled').length
+      })`),
+    );
+    await closeModals();
+    assert(after.finished === 0, `${after.finished} finished downloads are still listed`);
+    assert(after.total === before.total - before.finished, `the list went from ${before.total} to ${after.total}`);
+    return `cleared ${before.finished} finished of ${before.total} rows, ${after.total} left`;
+  });
+
+  await check("Keyboard shortcuts", "The pane lists its shortcuts and registers the commands", async () => {
+    await app(`(async () => { ${VIEW}.showShortcuts(); })()`);
+    await sleep(600);
+    const listed = JSON.parse(
+      await app(`JSON.stringify({
+        rows: document.querySelectorAll('.webbat-shortcuts-table tbody tr').length,
+        first: (document.querySelector('.webbat-shortcuts-table tbody tr') || {}).textContent || '',
+        commands: ['find', 'save-to-reading-list', 'tab-overview', 'tab-groups', 'shortcuts'].filter((id) => !!app.commands.commands['webbat:' + id])
+      })`),
+    );
+    assert(listed.rows >= 10, `the shortcuts table has ${listed.rows} rows`);
+    assert(/Mod\+Shift\+F/.test(listed.first), `the first row is "${listed.first}"`);
+    assert(listed.commands.length === 5, `registered commands: ${JSON.stringify(listed.commands)}`);
+    const file = await shot("shortcuts.png", ".webbat-shortcuts-modal");
+    await closeModals();
+    return `${listed.rows} shortcuts listed, ${listed.commands.length} commands registered; docs/${file}`;
+  });
+
   // ---------------------------------------------------------- console health
   console.log("\nConsole");
   await check("Console", "The plugin logged no errors in the desktop run", async () => {
@@ -1264,7 +1469,7 @@ async function main() {
 
   await check("Screenshots", "A final desktop screenshot of the pane was captured", async () => {
     await sleep(1200);
-    const file = await shot("pane-0.3.0.png");
+    const file = await shot("pane-0.3.1.png");
     return `docs/${file}`;
   });
 }

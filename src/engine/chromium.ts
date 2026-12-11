@@ -11,6 +11,7 @@ import type {
   Rect,
   SiteRules,
 } from "../types";
+import type { ReaderOptions } from "./engine";
 import {
   BRIDGE_GLOBAL,
   BRIDGE_SOURCE,
@@ -170,8 +171,8 @@ class ChromiumHost implements PageHost {
   capture(): Promise<string | null> {
     return this.engine.requestCapture(this.hostId);
   }
-  reader(): void {
-    this.engine.call("reader", this.hostId);
+  reader(options?: ReaderOptions): void {
+    this.engine.call("reader", this.hostId, options ?? {});
   }
   setDark(on: boolean): void {
     this.engine.call("setDark", this.hostId, on);

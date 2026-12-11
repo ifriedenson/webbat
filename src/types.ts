@@ -62,6 +62,8 @@ export interface SiteRules {
   blockCookies: boolean;
   blockAutoplay: boolean;
   dark: boolean;
+  /** Zoom saved for this host, or 0 when the site has none. */
+  zoom: number;
 }
 
 /**

@@ -6,7 +6,7 @@ need into Markdown — without switching apps.
 WebBat is the sibling of [PDFBat](https://github.com/): PDFBat puts a PDF viewer in a pane, WebBat
 puts a live Chromium page there.
 
-![WebBat's pane beside the vault](docs/pane-0.3.0.png)
+![WebBat's pane beside the vault](docs/pane-0.3.1.png)
 
 ## What it actually is
 

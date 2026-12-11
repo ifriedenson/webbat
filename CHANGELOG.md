@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.1
+
+The features Safari has that WebBat did not. The full comparison is in
+[docs/safari-parity.md](docs/safari-parity.md).
+
+### Added
+
+- Reading list: keep a page for later, mark it read or unread, and see the unread count. An entry is
+  a URL and a title in the vault, not an offline copy.
+- Tab overview: every open tab as a card, with a click to switch and a close button.
+- Tab groups: save the open tabs under a name and open the group again later. Opening a group closes
+  the unpinned tabs and opens its pages in their place; pinned tabs stay.
+- Start page with favourites (bookmarks in the bar root), frequently visited pages from local
+  history, and the reading list.
+- Per-site zoom that outlives the tab: a zoom set on a host is saved and applied to the next tab on
+  that host. Reset to 100 % removes the rule.
+- Reader mode text size and column width, from settings.
+- Downloads: **Clear finished** removes completed and cancelled rows and leaves the files alone.
+- Keyboard shortcuts: default hotkeys for find, reading list, tab overview, tab groups, bookmark,
+  history, downloads, reader, night mode, copy as Markdown, private tab and the address bar, plus a
+  list of them in the pane.
+
+### Changed
+
+- The start page is rebuilt when it comes back into view, so a new bookmark or reading list entry
+  shows up without reopening the pane.
+- The site settings dialog shows a saved zoom and can reset it.
+
 ## 0.3.0
 
 The features Firefox has that WebBat did not. The full comparison is in

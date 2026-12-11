@@ -1,6 +1,6 @@
 {
   "name": "webbat",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A real Chromium browser in a pane beside your notes, inside Obsidian.",
   "main": "main.js",
   "private": true,

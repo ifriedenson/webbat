@@ -9,15 +9,16 @@ again with the mobile flags set at a 390 px viewport.
 
 | | |
 | --- | --- |
-| Date | 2026-12-11 02:04 UTC |
+| Date | 2026-12-11 02:19 UTC |
+| Version | WebBat 0.3.1 |
 | Obsidian | 1.15.1 (`obsidian-1.15.1.tar.gz`) |
 | Electron / Chromium | 43.8.9 / 150.0.7871.250 |
 | Desktop pass | 1280×800 renderer, `Platform.isMobile = false` |
-| Mobile pass | 390×800 renderer, `Platform.isMobile = true`, `isPhone = true` |
+| Mobile pass | 390×844 renderer, `Platform.isMobile = true`, `isPhone = true` |
 | Vault | `build/audit/vault`, a fixture vault with the plugin in `.obsidian/plugins/webbat` |
 | Site | `scripts/audit/fixture-server.mjs`, a local HTTP server on 127.0.0.1 |
 | Driver | `scripts/audit/run.mjs` over CDP, plus `@electron/remote` inside the renderer |
-| Result | **41 checks passed, 0 failed** |
+| Result | **49 checks passed, 0 failed** |
 
 ## How to reproduce it
 
@@ -61,7 +62,7 @@ LD_LIBRARY_PATH=/tmp/odesk/lib FONTCONFIG_PATH=/tmp/odesk/etc/fonts \
 
 ## What a headless run has to get right
 
-Five things in this environment will silently defeat a naive harness, and the run asserts on all
+Six things in this environment will silently defeat a naive harness, and the run asserts on all
 of them:
 
 1. **Obsidian only opens the app window for a vault it knows.** A path argument alone leaves it on
@@ -78,25 +79,28 @@ of them:
    Electron's own `capturePage`, with the page's surface pasted into the pane's rectangle to show
    what a person would see. The run focuses the pane and clears any open modal before it asks for a
    capture.
-4. **Obsidian refuses to load a desktop-only plugin under mobile flags.** The mobile pass sets
+4. **The pane's own HTML is behind the native page.** A screenshot of the start page only shows it
+   when the WebBat leaf is the active leaf, so the run brings the pane forward first.
+5. **Obsidian refuses to load a desktop-only plugin under mobile flags.** The mobile pass sets
    `Platform.isMobile` and `isPhone` through a fixture-only probe plugin, then relaxes the
    `isDesktopOnly` flag for one load so WebBat's own mobile branch is reached. The checks then
    confirm the honest degradation: one pane, no window-manager calls, no zoom controls, a note that
    the pane needs the desktop app.
-5. **Site rules are keyed by full origin.** The permission and login checks use the origin the
+6. **Site rules are keyed by full origin.** The permission and login checks use the origin the
    fixture server actually serves (`http://127.0.0.1:PORT`), not the bare host, as a person's
    decisions are stored in WebBat.
 
 ## Unit tests
 
-`npm test` runs node:test over the built test files: **240 tests, 240 passed, 0
+`npm test` runs node:test over the built test files: **284 tests, 284 passed, 0
 failed**. They cover history, bookmarks, find in page, downloads (state, naming, collision), site
-settings, logins, URL handling, tab sessions, tab order, link suggestions and clipping.
+settings and per-site zoom, logins, the reading list, tab groups, the start page, URL handling, tab
+sessions, tab order, link suggestions and clipping.
 
 ## Checks
 
 Every line below was produced by the run above; `build/audit/results.md` is the same list without
-this prose. **41 passed, 0 failed.**
+this prose. **49 passed, 0 failed.**
 
 ### Environment
 
@@ -107,9 +111,9 @@ this prose. **41 passed, 0 failed.**
 
 ### Plugin
 
-- **PASS** — WebBat 0.3.0 loads as a community plugin
-  - observed: `WebBat 0.3.0 (id webbat, desktop only true)`
-- **PASS** — The Chromium engine starts with the 0.3.0 capabilities
+- **PASS** — WebBat 0.3.1 loads as a community plugin
+  - observed: `WebBat 0.3.1 (id webbat, desktop only true)`
+- **PASS** — The Chromium engine starts with the 0.3.1 capabilities
   - observed: `Chromium via Electron WebContentsView: Electron 43.8.9, Chromium 150.0.7871.250`
 
 ### The pane
@@ -122,14 +126,14 @@ this prose. **41 passed, 0 failed.**
 - **PASS** — Navigating loads a real page in a top-level WebContents
   - observed: `Alpha — WebBat fixture in a live WebContents, body "Alpha page The quick brown fox jumps over the lazy dog. This"`
 - **PASS** — Back, forward and hard reload use the browser's own history
-  - observed: `A → B → back → forward → hard reload, still http://127.0.0.1:36277/b with canGoBack true`
+  - observed: `A → B → back → forward → hard reload, still http://127.0.0.1:40035/b with canGoBack true`
 - **PASS** — Home goes to the home page from settings
-  - observed: `home button opened http://127.0.0.1:36277/c`
+  - observed: `home button opened http://127.0.0.1:40035/c`
 
 ### Tabs
 
 - **PASS** — Pin, duplicate and reorder act on the real tab list
-  - observed: `pinned http://127.0.0.1:36277/a to the front, duplicated a tab (2 → 3)`
+  - observed: `pinned http://127.0.0.1:40035/a to the front, duplicated a tab (2 → 3)`
 - **PASS** — A closed tab can be restored
   - observed: `3 → 2 after closing → 3 after restore`
 - **PASS** — Reopen last session opens the pages that were saved
@@ -142,7 +146,7 @@ this prose. **41 passed, 0 failed.**
 - **PASS** — The find bar is captured
   - observed: `docs/findbar.png (2 kB, 928×51)`
 - **PASS** — A final desktop screenshot of the pane was captured
-  - observed: `docs/pane-0.3.0.png (48 kB)`
+  - observed: `docs/pane-0.3.1.png (48 kB)`
 
 ### Find in page
 
@@ -166,9 +170,11 @@ this prose. **41 passed, 0 failed.**
 ### Downloads
 
 - **PASS** — A running download can be paused, resumed and cancelled
-  - observed: `paused at 0 bytes, resumed, cancelled; panel shot docs/downloads-panel.png (21 kB, 576×324)`
+  - observed: `paused at 0 bytes, resumed, cancelled; panel shot docs/downloads-panel.png (23 kB, 576×387)`
 - **PASS** — The downloads panel lists a finished file with open and show actions
-  - observed: `webbat-fixture.txt saved to /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (12).txt; panel buttons ["Open the file","Show in folder","Copy source link","Show in folder","Copy source link","Clear list"]; docs/downloads-panel.png (23 kB, 576×386)`
+  - observed: `webbat-fixture.txt saved to /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (16).txt; panel buttons ["Open the file","Show in folder","Copy source link","Show in folder","Copy source link","Clear finished"]; docs/downloads-panel.png (25 kB, 576×449)`
+- **PASS** — Finished downloads can be cleared from the panel
+  - observed: `cleared 2 finished of 2 rows, 0 left`
 
 ### Site settings
 
@@ -189,17 +195,17 @@ this prose. **41 passed, 0 failed.**
 ### Popups
 
 - **PASS** — A target=_blank link opens in a new tab instead of a popup window
-  - observed: `1 new tab for the link, ending at http://127.0.0.1:36277/b`
+  - observed: `1 new tab for the link, ending at http://127.0.0.1:40035/b`
 
 ### Permissions
 
 - **PASS** — A page's permission request asks the user and the answer is remembered
-  - observed: `prompted once ("WebBat: a site wants a permission127.0.0.1:36277 asks to use…"), allowed, and stored for http://127.0.0.1:36277/perm`
+  - observed: `prompted once ("WebBat: a site wants a permission127.0.0.1:40035 asks to use…"), allowed, and stored for http://127.0.0.1:40035/perm`
 
 ### Logins
 
 - **PASS** — A submitted login is offered, saved and filled on the next visit
-  - observed: `prompted, saved one login for http://127.0.0.1:36277, and filled "isaac" with 7 password characters on the next visit`
+  - observed: `prompted, saved one login for http://127.0.0.1:40035, and filled "isaac" with 7 password characters on the next visit`
 
 ### Context menu
 
@@ -220,7 +226,39 @@ this prose. **41 passed, 0 failed.**
 - **PASS** — An image document renders inside the tab
   - observed: `image document with 1 image, 1px wide`
 - **PASS** — A PDF opens in the tab instead of downloading
-  - observed: `PDF document at http://127.0.0.1:36277/doc.pdf (embed false, text ""), not downloaded`
+  - observed: `PDF document at http://127.0.0.1:40035/doc.pdf (embed false, text ""), not downloaded`
+
+### Reading list
+
+- **PASS** — A page can be saved to the reading list and read later
+  - observed: `saved Alpha — WebBat fixture, 1 unread, 1 row in the modal; docs/reading-list.png (18 kB, 576×258)`
+- **PASS** — The start page shows favourites, frequent pages and the reading list
+  - observed: `sections ["Frequently visited","Reading list"]; docs/start-page.png (74 kB)`
+
+### Tab overview
+
+- **PASS** — Every open tab appears as a card and a card switches tabs
+  - observed: `8 cards for 8 tabs, click switched to http://127.0.0.1:40035/popup; docs/tab-overview.png (33 kB, 576×460)`
+
+### Tab groups
+
+- **PASS** — The open tabs can be saved as a group and opened again
+  - observed: `group "Work" with 4 pages saved and reopened; docs/tab-groups.png (15 kB, 576×216)`
+
+### Page zoom
+
+- **PASS** — A zoom set on a site is kept for the next tab on that site
+  - observed: `zoom 120% saved for the host, a new tab opened at 120%, reset cleared it`
+
+### Reader
+
+- **PASS** — Reader mode uses the text size and column width from settings
+  - observed: `reader frame at 24px text in a 520px column, then turned off`
+
+### Keyboard shortcuts
+
+- **PASS** — The pane lists its shortcuts and registers the commands
+  - observed: `12 shortcuts listed, 5 commands registered; docs/shortcuts.png (50 kB, 576×605)`
 
 ### Console
 
@@ -240,11 +278,21 @@ this prose. **41 passed, 0 failed.**
 - **PASS** — Leaving the mobile flags puts the desktop pane back
   - observed: `engine chromium, 1 pane, page loaded again`
 
-Totals: **41 passed, 0 failed**.
+Totals: **49 passed, 0 failed**.
 
 ## Screenshots
 
 ![The tab strip with pinned and private tabs](tabstrip.png)
+
+![The start page with frequently visited pages and the reading list](start-page.png)
+
+![The reading list panel](reading-list.png)
+
+![The tab overview grid](tab-overview.png)
+
+![Saved tab groups](tab-groups.png)
+
+![The keyboard shortcuts the pane registers](shortcuts.png)
 
 ![The find bar with a match count](findbar.png)
 
@@ -258,4 +306,4 @@ Totals: **41 passed, 0 failed**.
 
 ![The pane under mobile flags at 390 px](mobile-390.png)
 
-![The desktop pane at the end of the run](pane-0.3.0.png)
+![The desktop pane at the end of the run](pane-0.3.1.png)

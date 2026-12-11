@@ -53,9 +53,16 @@ import {
   suggestionEndpoint,
   type Suggestion,
 } from "../core/suggest";
+import { addToReadingList, inReadingList, removeFromReadingList } from "../core/readingList";
+import { findTabGroup } from "../core/tabGroups";
+import { buildStartPage } from "../core/startPage";
 import { BookmarkModal } from "./bookmarkModal";
 import { HistoryModal } from "./historyModal";
 import { SiteSettingsModal } from "./siteSettingsModal";
+import { ReadingListModal } from "./readingListModal";
+import { TabOverviewModal } from "./tabOverviewModal";
+import { TabGroupsModal } from "./tabGroupsModal";
+import { ShortcutsModal } from "./shortcutsModal";
 import type { PageHost } from "../engine/engine";
 import type WebBatPlugin from "../main";
 
@@ -126,6 +133,8 @@ export class WebBatView extends ItemView {
   private lastFolder = ROOT_FOLDER;
   /** null means "show it when there is something in it", as a fresh browser does. */
   private bookmarksBarVisible: boolean | null = null;
+  /** Whether the start page was on screen at the last render. */
+  private startShown = false;
   /** The tab whose page asked for full screen, if any. */
   private fullscreenTab: string | null = null;
   private notedFullscreen = false;
@@ -317,6 +326,10 @@ export class WebBatView extends ItemView {
     this.bookmarkEl = this.iconButton(this.toolbarEl, "star", "Bookmark this page", () =>
       this.toggleBookmark(),
     );
+    this.iconButton(this.toolbarEl, "bookmark-plus", "Save to the reading list", () =>
+      this.toggleReadingList(),
+    );
+    this.iconButton(this.toolbarEl, "layout-grid", "Tab overview", () => this.showTabOverview());
     this.iconButton(this.toolbarEl, "search", "Find in page", () => this.openFind());
     this.iconButton(this.toolbarEl, "scissors", "Clip this page", (event) => this.showClipMenu(event));
     this.iconButton(this.toolbarEl, "more-horizontal", "More", (event) => this.showMoreMenu(event));
@@ -399,30 +412,42 @@ export class WebBatView extends ItemView {
       }
     });
 
-    const bookmarks = this.plugin.settings.bookmarks;
-    if (bookmarks.length > 0) {
+    // The start page follows Safari's: favourites, then what you visit most,
+    // then what you kept for later. All three come from the vault, not a server.
+    const start = buildStartPage({
+      bookmarks: this.plugin.settings.bookmarks,
+      history: this.plugin.settings.history,
+      readingList: this.plugin.settings.readingList,
+    });
+    const addSection = (
+      title: string,
+      links: Array<{ url: string; title: string }>,
+      extra?: { label: string; onClick: () => void },
+    ): void => {
+      if (links.length === 0) return;
       const section = this.startEl.createDiv({ cls: "webbat-start-section" });
-      section.createEl("h4", { text: "Bookmarks" });
-      const list = section.createDiv({ cls: "webbat-start-grid" });
-      for (const bookmark of bookmarks.slice(0, 18)) {
-        const link = list.createEl("button", { cls: "webbat-start-link", attr: { type: "button" } });
-        link.createSpan({ cls: "webbat-start-link-title", text: bookmark.title || prettyUrl(bookmark.url) });
-        link.createSpan({ cls: "webbat-start-link-url", text: prettyUrl(bookmark.url) });
-        link.addEventListener("click", () => void this.navigate(bookmark.url));
+      const head = section.createDiv({ cls: "webbat-start-head" });
+      head.createEl("h4", { text: title });
+      if (extra) {
+        const more = head.createEl("button", { cls: "webbat-start-more", text: extra.label, attr: { type: "button" } });
+        more.addEventListener("click", () => extra.onClick());
       }
-    }
-
-    const recent = searchHistory(this.plugin.settings.history, "", 8);
-    if (recent.length > 0) {
-      const section = this.startEl.createDiv({ cls: "webbat-start-section" });
-      section.createEl("h4", { text: "Recent" });
       const list = section.createDiv({ cls: "webbat-start-grid" });
-      for (const entry of recent) {
-        const link = list.createEl("button", { cls: "webbat-start-link", attr: { type: "button" } });
-        link.createSpan({ cls: "webbat-start-link-title", text: entry.title || prettyUrl(entry.url) });
-        link.createSpan({ cls: "webbat-start-link-url", text: prettyUrl(entry.url) });
-        link.addEventListener("click", () => void this.navigate(entry.url));
+      for (const link of links) {
+        const button = list.createEl("button", { cls: "webbat-start-link", attr: { type: "button" } });
+        button.createSpan({ cls: "webbat-start-link-title", text: link.title || prettyUrl(link.url) });
+        button.createSpan({ cls: "webbat-start-link-url", text: prettyUrl(link.url) });
+        button.addEventListener("click", () => void this.navigate(link.url));
       }
+    };
+    addSection("Favourites", start.favourites);
+    addSection("Frequently visited", start.frequent);
+    addSection("Reading list", start.reading, { label: "Show all", onClick: () => this.showReadingList() });
+    if (start.favourites.length === 0 && start.frequent.length === 0 && start.reading.length === 0) {
+      this.startEl.createEl("p", {
+        cls: "webbat-start-note",
+        text: "Favourites come from the bookmarks bar, frequently visited from your own history, and the reading list from pages you saved. Nothing here leaves the vault.",
+      });
     }
 
     if (this.plugin.engine?.kind === "iframe") {
@@ -536,7 +561,13 @@ export class WebBatView extends ItemView {
     }
 
     const showStart = !tab || !tab.url || tab.url === START_URL;
-    if (this.startEl) this.startEl.toggleClass("is-hidden", !showStart);
+    if (this.startEl) {
+      this.startEl.toggleClass("is-hidden", !showStart);
+      // The start page is built when it comes back into view, so a page saved
+      // to the reading list or a new bookmark shows up without a reload.
+      if (showStart && !this.startShown) this.renderStart();
+    }
+    this.startShown = showStart;
     this.bookmarkEl?.toggleClass("is-active", !!tab && hasBookmark(this.plugin.settings.bookmarks, tab.url));
 
     if (this.plugin.engine?.kind === "iframe") {
@@ -588,6 +619,7 @@ export class WebBatView extends ItemView {
       return null;
     }
     host.attach(this.viewportEl);
+    if (rules.zoom) host.setZoom(rules.zoom);
     this.hosts.set(id, host);
     const tab: Tab = {
       id,
@@ -597,7 +629,9 @@ export class WebBatView extends ItemView {
       loading: false,
       canGoBack: false,
       canGoForward: false,
-      zoom: this.plugin.settings.defaultZoom,
+      // A zoom saved for this host wins over the default, so a site you made
+      // bigger stays bigger in the next tab.
+      zoom: rules.zoom || this.plugin.settings.defaultZoom,
       error: null,
       pinned: options.pinned === true,
       private: privateTab,
@@ -1069,6 +1103,7 @@ export class WebBatView extends ItemView {
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) return;
     tab.zoom = host.setZoom(1);
+    this.plugin.setSiteZoom(tab.url, tab.zoom);
     this.renderTabs();
     new Notice(`${PLUGIN_NAME}: zoom 100%`);
   }
@@ -1079,6 +1114,8 @@ export class WebBatView extends ItemView {
     if (!tab || !host) return;
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((tab.zoom + delta) * 100) / 100));
     tab.zoom = host.setZoom(next);
+    // The zoom is remembered for the host, so a new tab to the same site keeps it.
+    this.plugin.setSiteZoom(tab.url, tab.zoom);
     new Notice(`${PLUGIN_NAME}: zoom ${Math.round(tab.zoom * 100)}%`);
   }
 
@@ -1432,7 +1469,79 @@ export class WebBatView extends ItemView {
       new Notice(`${PLUGIN_NAME}: open an article first.`);
       return;
     }
-    host.reader();
+    host.reader({
+      fontSize: this.plugin.settings.readerFontSize,
+      width: this.plugin.settings.readerWidth,
+    });
+  }
+
+  // ------------------------------------------------- reading list and groups
+
+  /** Save the page for later, or take it off the list again. */
+  toggleReadingList(): void {
+    const tab = this.activeTab();
+    if (!tab || !tab.url || tab.url === START_URL || !/^https?:/i.test(tab.url)) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    const list = this.plugin.settings.readingList;
+    if (inReadingList(list, tab.url)) {
+      this.plugin.settings.readingList = removeFromReadingList(list, tab.url);
+      new Notice(`${PLUGIN_NAME}: removed from the reading list.`);
+    } else {
+      this.plugin.settings.readingList = addToReadingList(list, { url: tab.url, title: tab.title });
+      new Notice(`${PLUGIN_NAME}: saved to the reading list.`);
+    }
+    void this.plugin.saveSettings();
+  }
+
+  showReadingList(): void {
+    new ReadingListModal(this.app, this.plugin, (url) => void this.navigate(url)).open();
+  }
+
+  showTabOverview(): void {
+    new TabOverviewModal(this.app, {
+      tabs: this.getTabs(),
+      activeId: this.activeId,
+      onActivate: (id) => this.activateTab(id),
+      onClose: (id) => void this.closeTab(id),
+    }).open();
+  }
+
+  showTabGroups(): void {
+    new TabGroupsModal(this.app, this.plugin, {
+      currentUrls: this.tabs
+        .filter((tab) => !tab.private && tab.url && tab.url !== START_URL)
+        .map((tab) => tab.url),
+      onOpenGroup: (name) => void this.openTabGroup(name),
+    }).open();
+  }
+
+  showShortcuts(): void {
+    new ShortcutsModal(this.app).open();
+  }
+
+  /**
+   * Switch to a saved group: the unpinned tabs make way for the group's pages.
+   * Pinned tabs stay, as they do in Safari.
+   */
+  async openTabGroup(name: string): Promise<void> {
+    const group = findTabGroup(this.plugin.settings.tabGroups, name);
+    if (!group || group.urls.length === 0) {
+      new Notice(`${PLUGIN_NAME}: that group is empty.`);
+      return;
+    }
+    const others = this.tabs.filter((tab) => !tab.pinned);
+    const landing = others[0] ?? null;
+    for (const tab of others.slice(1)) await this.closeTab(tab.id);
+    if (landing) {
+      this.activateTab(landing.id);
+      await this.navigate(group.urls[0]);
+    } else {
+      await this.newTab(group.urls[0], true);
+    }
+    for (const url of group.urls.slice(1)) await this.newTab(url, false);
+    new Notice(`${PLUGIN_NAME}: opened the group "${group.name}" (${group.urls.length} pages).`);
   }
 
   /** Push the site's rules and the current night-mode state to every page. */
@@ -1674,6 +1783,26 @@ export class WebBatView extends ItemView {
     menu.addSeparator();
     menu.addItem((item) =>
       item
+        .setTitle("Save to the reading list")
+        .setIcon("bookmark-plus")
+        .setChecked(inReadingList(this.plugin.settings.readingList, this.activeTab()?.url ?? ""))
+        .onClick(() => this.toggleReadingList()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Reading list").setIcon("book-open").onClick(() => this.showReadingList()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Tab overview").setIcon("layout-grid").onClick(() => this.showTabOverview()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Tab groups").setIcon("folder").onClick(() => this.showTabGroups()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Keyboard shortcuts").setIcon("keyboard").onClick(() => this.showShortcuts()),
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
         .setTitle("Night mode for this page")
         .setIcon("moon")
         .setChecked(!!this.activeTab()?.dark)
@@ -1794,6 +1923,12 @@ export class WebBatView extends ItemView {
         tab.error = null;
         tab.loading = true;
         tab.reader = false;
+        // A page on a host with a saved zoom opens at that zoom.
+        const savedZoom = this.plugin.siteZoom(tab.url);
+        if (savedZoom && Math.abs(savedZoom - tab.zoom) > 0.001) {
+          const pageHost = this.hosts.get(tab.id);
+          if (pageHost) tab.zoom = pageHost.setZoom(savedZoom);
+        }
         this.recordHistory(tab);
         break;
       case "title":

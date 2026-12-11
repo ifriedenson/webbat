@@ -14,9 +14,13 @@ export const EMPTY_RULES: SiteRules = {
   blockCookies: false,
   blockAutoplay: false,
   dark: false,
+  zoom: 0,
 };
 
-export const RULE_KEYS: Array<keyof SiteRules> = [
+/** The on/off rules. Zoom is a number, so it is not in this list. */
+export type RuleFlag = "blockImages" | "blockScripts" | "blockCookies" | "blockAutoplay" | "dark";
+
+export const RULE_KEYS: RuleFlag[] = [
   "blockImages",
   "blockScripts",
   "blockCookies",
@@ -49,7 +53,7 @@ export function rulesFor(
 }
 
 export function hasAnyRule(rules: SiteRules): boolean {
-  return RULE_KEYS.some((key) => rules[key] === true);
+  return RULE_KEYS.some((key) => rules[key] === true) || rules.zoom !== 0;
 }
 
 /** Write one host's rules, dropping the entry when every flag is off again. */
@@ -69,7 +73,7 @@ export function writeRules(
 export function toggleRule(
   all: Record<string, SiteRules>,
   urlOrHost: string,
-  key: keyof SiteRules,
+  key: RuleFlag,
 ): Record<string, SiteRules> {
   const current = rulesFor(all, urlOrHost);
   return writeRules(all, urlOrHost, { ...current, [key]: !current[key] });
@@ -91,6 +95,7 @@ export function describeRules(rules: SiteRules): string {
   if (rules.blockCookies) parts.push("cookies blocked");
   if (rules.blockAutoplay) parts.push("autoplay blocked");
   if (rules.dark) parts.push("forced dark");
+  if (rules.zoom !== 0) parts.push(`zoom ${Math.round(rules.zoom * 100)}%`);
   return parts.length > 0 ? parts.join(", ") : "no overrides";
 }
 
@@ -104,6 +109,8 @@ export function sanitizeSiteRules(raw: unknown): Record<string, SiteRules> {
     const candidate = value as Partial<SiteRules>;
     const rules: SiteRules = { ...EMPTY_RULES };
     for (const flag of RULE_KEYS) rules[flag] = candidate[flag] === true;
+    const zoom = typeof candidate.zoom === "number" && Number.isFinite(candidate.zoom) ? candidate.zoom : 0;
+    rules.zoom = zoom >= 0.4 && zoom <= 3 && Math.abs(zoom - 1) > 0.001 ? Math.round(zoom * 100) / 100 : 0;
     if (hasAnyRule(rules)) out[key] = rules;
   }
   return out;

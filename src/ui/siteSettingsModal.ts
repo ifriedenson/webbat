@@ -1,5 +1,5 @@
 import { App, Modal, Notice, Setting } from "obsidian";
-import { EMPTY_RULES, describeRules } from "../core/siteSettings";
+import { EMPTY_RULES, describeRules, type RuleFlag } from "../core/siteSettings";
 import { PLUGIN_NAME } from "../constants";
 import type { SiteRules } from "../types";
 
@@ -10,7 +10,7 @@ export interface SiteSettingsOptions {
   onForget: () => void;
 }
 
-const FLAGS: Array<{ key: keyof SiteRules; name: string; desc: string }> = [
+const FLAGS: Array<{ key: RuleFlag; name: string; desc: string }> = [
   {
     key: "blockImages",
     name: "Block images",
@@ -78,6 +78,19 @@ export class SiteSettingsModal extends Modal {
             // Update the sentence in place: rebuilding the tab would destroy
             // the switch the user just moved.
             summary.setText(`Applies to every page on ${this.options.host}. ${describeRules(this.rules)}.`);
+          }),
+        );
+    }
+
+    if (this.rules.zoom) {
+      new Setting(contentEl)
+        .setName("Saved zoom")
+        .setDesc(`${Math.round(this.rules.zoom * 100)}% for this site, kept for new tabs.`)
+        .addButton((button) =>
+          button.setButtonText("Reset").onClick(() => {
+            this.rules = { ...this.rules, zoom: 0 };
+            this.options.onSave(this.rules);
+            this.close();
           }),
         );
     }

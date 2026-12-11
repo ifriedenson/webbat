@@ -14,7 +14,7 @@ import type {
   SiteRules,
 } from "../types";
 import { labelForUrl } from "../core/url";
-import type { BrowserEngine, EngineListener, HostOptions, PageHost } from "./engine";
+import type { BrowserEngine, EngineListener, HostOptions, PageHost, ReaderOptions } from "./engine";
 
 class FrameHost implements PageHost {
   readonly id: string;
@@ -115,7 +115,7 @@ class FrameHost implements PageHost {
     // webContents, so there is nothing here that can be captured on its own.
     return null;
   }
-  reader(): void {
+  reader(_options?: ReaderOptions): void {
     // Reader mode rewrites the page; a cross-origin frame cannot be reached.
   }
   setDark(on: boolean): void {

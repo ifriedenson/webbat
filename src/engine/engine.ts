@@ -22,6 +22,13 @@ export interface HostOptions {
   rules: SiteRules;
 }
 
+export interface ReaderOptions {
+  /** Body text size in pixels. */
+  fontSize?: number;
+  /** Column width in pixels. */
+  width?: number;
+}
+
 export interface PageHost {
   readonly id: string;
   load(url: string): void;
@@ -42,7 +49,7 @@ export interface PageHost {
   /** A PNG of the visible page, base64 encoded, or null. */
   capture(): Promise<string | null>;
   /** Turn reader mode on or off. The engine reports the result with a "reader" event. */
-  reader(): void;
+  reader(options?: ReaderOptions): void;
   setDark(on: boolean): void;
   /** Put a remembered login into the page's form, if it has one. */
   fillLogin(username: string, password: string): void;

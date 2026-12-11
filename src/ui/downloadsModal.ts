@@ -151,6 +151,17 @@ export class DownloadsModal extends Modal {
     });
 
     new Setting(contentEl).addButton((button) =>
+      button.setButtonText("Clear finished").onClick(() => {
+        const keep = this.plugin.settings.downloads.filter(
+          (item) => item.state === "progressing" || item.state === "interrupted",
+        );
+        const removed = this.plugin.settings.downloads.length - keep.length;
+        this.plugin.settings.downloads = keep;
+        void this.plugin.saveSettings().then(() => this.render());
+        new Notice(`${PLUGIN_NAME}: removed ${removed} finished download${removed === 1 ? "" : "s"} from the list. Files on disk were left alone.`);
+      }),
+    );
+    new Setting(contentEl).addButton((button) =>
       button.setButtonText("Clear list").onClick(() => {
         this.plugin.settings.downloads = [];
         void this.plugin.saveSettings().then(() => this.render());

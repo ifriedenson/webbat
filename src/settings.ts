@@ -13,6 +13,8 @@ import {
 } from "./constants";
 import { describeRules, hostsWithRules } from "./core/siteSettings";
 import { originLabel } from "./core/logins";
+import { unreadCount, type ReadingListEntry } from "./core/readingList";
+import type { TabGroup } from "./core/tabGroups";
 import type WebBatPlugin from "./main";
 
 export interface WebBatSettings {
@@ -45,6 +47,14 @@ export interface WebBatSettings {
   history: HistoryEntry[];
   bookmarks: BookmarkEntry[];
   downloads: DownloadRecord[];
+  /** Pages kept for later. A URL and a title, not an offline copy. */
+  readingList: ReadingListEntry[];
+  /** Named lists of addresses, saved from the open tabs. */
+  tabGroups: TabGroup[];
+  /** Reader mode body text size in pixels. */
+  readerFontSize: number;
+  /** Reader mode column width in pixels. */
+  readerWidth: number;
 }
 
 export const DEFAULT_SETTINGS: WebBatSettings = {
@@ -69,6 +79,10 @@ export const DEFAULT_SETTINGS: WebBatSettings = {
   history: [],
   bookmarks: [],
   downloads: [],
+  readingList: [],
+  tabGroups: [],
+  readerFontSize: 19,
+  readerWidth: 672,
 };
 
 export class WebBatSettingTab extends PluginSettingTab {
@@ -241,6 +255,55 @@ export class WebBatSettingTab extends PluginSettingTab {
           this.plugin.refreshSiteRules();
         }),
       );
+
+    new Setting(containerEl)
+      .setName("Reader text size")
+      .setDesc("Body text size in reader mode, in pixels.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(14, 28, 1)
+          .setValue(this.plugin.settings.readerFontSize)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.readerFontSize = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+    new Setting(containerEl)
+      .setName("Reader column width")
+      .setDesc("Width of the reader column in pixels. Narrower lines are easier to read.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(420, 1000, 20)
+          .setValue(this.plugin.settings.readerWidth)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.readerWidth = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Reading list and tab groups`).setHeading();
+    const reading = new Setting(containerEl)
+      .setName("Reading list")
+      .setDesc(
+        `${this.plugin.settings.readingList.length} pages saved, ${unreadCount(this.plugin.settings.readingList)} unread. Entries are links in this vault's plugin data, not offline copies.`,
+      );
+    reading.addButton((button) =>
+      button.setButtonText("Clear the list").onClick(async () => {
+        this.plugin.settings.readingList = [];
+        await this.plugin.saveSettings();
+        reading.setDesc("0 pages saved. Entries are links in this vault's plugin data, not offline copies.");
+      }),
+    );
+    const groups = this.plugin.settings.tabGroups;
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        groups.length === 0
+          ? "No tab groups saved. Save the open tabs as a group from the pane's menu."
+          : groups.map((group) => `${group.name} (${group.urls.length})`).join(" · "),
+    });
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Logins`).setHeading();
     containerEl.createEl("p", {

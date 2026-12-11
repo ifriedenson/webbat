@@ -9,8 +9,17 @@ import type {
   EngineEvent,
   PageSnapshot,
   Rect,
+  SiteRules,
 } from "../types";
-import { BRIDGE_GLOBAL, BRIDGE_SOURCE, PAGE_FIND_SCRIPT, PAGE_SNAPSHOT_SCRIPT } from "./bridge";
+import {
+  BRIDGE_GLOBAL,
+  BRIDGE_SOURCE,
+  PAGE_AUTOFILL_SCRIPT,
+  PAGE_AUTOPLAY_SCRIPT,
+  PAGE_FIND_SCRIPT,
+  PAGE_READER_SCRIPT,
+  PAGE_SNAPSHOT_SCRIPT,
+} from "./bridge";
 import { extensionOf, sanitizeDownloadFilename, uniqueDownloadName } from "../core/downloadName";
 import type { BrowserEngine, EngineListener, HostOptions, PageHost } from "./engine";
 
@@ -39,6 +48,9 @@ interface BridgeOptions {
   namingSource: string;
   sanitizeName: string;
   uniqueName: string;
+  /** Logins are only read from a form when the user turned the feature on. */
+  rememberLogins: boolean;
+  permissionDecisions: Record<string, Record<string, boolean>>;
 }
 
 type BridgeFactory = (
@@ -46,6 +58,9 @@ type BridgeFactory = (
   options: BridgeOptions,
   snapshotScript: string,
   findScript: string,
+  readerScript: string,
+  autofillScript: string,
+  autoplayScript: string,
 ) => void;
 
 /**
@@ -57,6 +72,13 @@ type BridgeEvent = EngineEvent extends infer Event
     ? Omit<Event, "hostId"> & { hostId: number }
     : Event
   : never;
+
+/** Answers that carry a payload back to one waiting promise. */
+type BridgeReply =
+  | { type: "capture"; hostId: number; token: number; png: string | null }
+  | { type: "source"; hostId: number; token: number; html: string | null };
+
+type BridgeInbound = BridgeEvent | BridgeReply;
 
 interface NodeRequire {
   (module: string): unknown;
@@ -81,6 +103,11 @@ function loadRemoteModule(): ElectronRemote | null {
 
 interface PendingSnapshot {
   resolve: (snapshot: PageSnapshot | null) => void;
+  timer: number;
+}
+
+interface PendingText {
+  resolve: (value: string | null) => void;
   timer: number;
 }
 
@@ -114,6 +141,9 @@ class ChromiumHost implements PageHost {
   reload(ignoreCache = false): void {
     this.engine.call("reload", this.hostId, ignoreCache);
   }
+  hardReload(): void {
+    this.engine.call("hardReload", this.hostId);
+  }
   stop(): void {
     this.engine.call("stop", this.hostId);
   }
@@ -133,6 +163,34 @@ class ChromiumHost implements PageHost {
   }
   snapshot(): Promise<PageSnapshot | null> {
     return this.engine.requestSnapshot(this.hostId);
+  }
+  source(): Promise<string | null> {
+    return this.engine.requestSource(this.hostId);
+  }
+  capture(): Promise<string | null> {
+    return this.engine.requestCapture(this.hostId);
+  }
+  reader(): void {
+    this.engine.call("reader", this.hostId);
+  }
+  setDark(on: boolean): void {
+    this.engine.call("setDark", this.hostId, on);
+  }
+  fillLogin(username: string, password: string): void {
+    this.engine.call("fillLogin", this.hostId, username, password);
+  }
+  downloadUrl(url: string): void {
+    this.engine.call("downloadUrl", this.hostId, url);
+  }
+  setRules(rules: SiteRules): void {
+    this.engine.call("setRules", this.hostId, rules);
+  }
+  /**
+   * The page owns full-screen; when the pane is told the page is no longer
+   * full screen (Escape), this asks the page to leave it as well.
+   */
+  setFullscreenHint(on: boolean): void {
+    if (!on) this.engine.call("exitFullscreen", this.hostId);
   }
   faviconDataUrl(): string | null {
     return this.favicon;
@@ -163,6 +221,9 @@ export class ChromiumEngine implements BrowserEngine {
     snapshot: true,
     favicon: true,
     downloads: true,
+    pauseDownloads: true,
+    siteRules: true,
+    capture: true,
     unframeableSites: true,
   };
 
@@ -171,6 +232,8 @@ export class ChromiumEngine implements BrowserEngine {
   private readonly hosts = new Map<string, ChromiumHost>();
   private readonly byNumeric = new Map<number, ChromiumHost>();
   private readonly pending = new Map<number, PendingSnapshot>();
+  private readonly pendingCapture = new Map<number, PendingText>();
+  private readonly pendingSource = new Map<number, PendingText>();
   private timer: number | null = null;
   private token = 0;
   private disposed = false;
@@ -215,9 +278,16 @@ export class ChromiumEngine implements BrowserEngine {
             .join("\n"),
           sanitizeName: sanitizeDownloadFilename.name,
           uniqueName: uniqueDownloadName.name,
+          // Off until the plugin says otherwise: remembering a login is the
+          // user's choice, and the switch must not need a restart.
+          rememberLogins: false,
+          permissionDecisions: {},
         },
         PAGE_SNAPSHOT_SCRIPT,
         PAGE_FIND_SCRIPT,
+        PAGE_READER_SCRIPT,
+        PAGE_AUTOFILL_SCRIPT,
+        PAGE_AUTOPLAY_SCRIPT,
       );
       const service = remote.getGlobal(BRIDGE_GLOBAL) as BridgeService | null;
       if (!service || typeof service.create !== "function") return null;
@@ -259,6 +329,8 @@ export class ChromiumEngine implements BrowserEngine {
           permissions: options.permissions,
           zoom: options.zoom,
           devTools: options.devTools,
+          dark: options.dark,
+          rules: options.rules,
         }),
       );
       if (!hostId) return null;
@@ -284,22 +356,57 @@ export class ChromiumEngine implements BrowserEngine {
     });
   }
 
+  requestCapture(hostId: number): Promise<string | null> {
+    return this.requestText("capture", this.pendingCapture, hostId, 20000);
+  }
+
+  requestSource(hostId: number): Promise<string | null> {
+    return this.requestText("source", this.pendingSource, hostId, 15000);
+  }
+
+  private requestText(
+    method: "capture" | "source",
+    waiting: Map<number, PendingText>,
+    hostId: number,
+    timeoutMs: number,
+  ): Promise<string | null> {
+    const token = ++this.token;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        waiting.delete(token);
+        resolve(null);
+      }, timeoutMs);
+      waiting.set(token, { resolve, timer });
+      this.call(method, hostId, token);
+    });
+  }
+
   private pump(): void {
     if (this.disposed) return;
     const events: unknown = this.call("drain");
     if (!Array.isArray(events)) return;
-    for (const event of events as BridgeEvent[]) {
+    for (const event of events as BridgeInbound[]) {
       this.dispatch(event);
     }
   }
 
-  private dispatch(raw: BridgeEvent): void {
+  private dispatch(raw: BridgeInbound): void {
     if (raw.type === "snapshot") {
       const waiting = this.pending.get(raw.token);
       if (waiting) {
         window.clearTimeout(waiting.timer);
         this.pending.delete(raw.token);
         waiting.resolve(raw.snapshot);
+      }
+      return;
+    }
+    if (raw.type === "capture" || raw.type === "source") {
+      const waiting = raw.type === "capture" ? this.pendingCapture.get(raw.token) : this.pendingSource.get(raw.token);
+      if (waiting) {
+        window.clearTimeout(waiting.timer);
+        if (raw.type === "capture") this.pendingCapture.delete(raw.token);
+        else this.pendingSource.delete(raw.token);
+        waiting.resolve(raw.type === "capture" ? raw.png : raw.html);
       }
       return;
     }
@@ -317,6 +424,15 @@ export class ChromiumEngine implements BrowserEngine {
         permission: raw.permission,
         origin: raw.origin,
         granted: raw.granted,
+      });
+      return;
+    }
+    if (raw.type === "permission-ask") {
+      this.notify({
+        type: "permission-ask",
+        requestId: raw.requestId,
+        permission: raw.permission,
+        origin: raw.origin,
       });
       return;
     }
@@ -348,8 +464,51 @@ export class ChromiumEngine implements BrowserEngine {
     this.call("showItemInFolder", path);
   }
 
+  openPath(path: string): void {
+    this.call("openPath", path);
+  }
+
   openExternal(url: string): void {
     this.call("openExternal", url);
+  }
+
+  pauseDownload(id: number): boolean {
+    return this.call("pauseDownload", id) === true;
+  }
+
+  resumeDownload(id: number): boolean {
+    return this.call("resumeDownload", id) === true;
+  }
+
+  cancelDownload(id: number): boolean {
+    return this.call("cancelDownload", id) === true;
+  }
+
+  answerPermission(requestId: number, granted: boolean): void {
+    this.call("answerPermission", requestId, granted);
+  }
+
+  setSiteRules(rules: Record<string, SiteRules>): void {
+    this.call("setSiteRules", rules);
+  }
+
+  setRememberLogins(on: boolean): void {
+    this.call("setRememberLogins", on === true);
+  }
+
+  /**
+   * Remembered permission answers, so Chromium's own permission checks agree
+   * with what the user said. Not part of the shared engine contract: the frame
+   * fallback has no permission prompts at all.
+   */
+  setPermissionDecisions(decisions: Record<string, Record<string, boolean>>): void {
+    this.call("setPermissionDecisions", decisions);
+  }
+
+  openDevTools(tabId: string): boolean {
+    const host = this.hosts.get(tabId);
+    if (!host) return false;
+    return this.call("openDevTools", host.numericId) === true;
   }
 
   dispose(): void {
@@ -360,7 +519,17 @@ export class ChromiumEngine implements BrowserEngine {
       window.clearTimeout(waiting.timer);
       waiting.resolve(null);
     }
+    for (const waiting of this.pendingCapture.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(null);
+    }
+    for (const waiting of this.pendingSource.values()) {
+      window.clearTimeout(waiting.timer);
+      waiting.resolve(null);
+    }
     this.pending.clear();
+    this.pendingCapture.clear();
+    this.pendingSource.clear();
     for (const host of this.hosts.values()) host.destroy();
     this.hosts.clear();
     this.byNumeric.clear();

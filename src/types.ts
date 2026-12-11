@@ -31,6 +31,10 @@ export interface DownloadRecord {
   /** progressing | completed | cancelled | interrupted */
   state: string;
   startedAt: number;
+  /** True when Chromium will accept a resume for this download. */
+  canResume: boolean;
+  /** True while the user has paused it. */
+  paused: boolean;
 }
 
 export type DownloadPhase = "started" | "progressing" | "completed" | "cancelled" | "interrupted";
@@ -47,6 +51,31 @@ export interface BookmarkEntry {
   url: string;
   title: string;
   addedAt: number;
+  /** Folder name. An empty string means the bookmarks bar root. */
+  folder: string;
+}
+
+/** Per-site overrides, keyed by host name. All flags default to false. */
+export interface SiteRules {
+  blockImages: boolean;
+  blockScripts: boolean;
+  blockCookies: boolean;
+  blockAutoplay: boolean;
+  dark: boolean;
+}
+
+/**
+ * A login the user asked WebBat to remember for one origin.
+ *
+ * The password is stored as plain text in the plugin's data file: there is no
+ * OS keychain reachable from a plugin renderer. The setting is off by default
+ * and every entry can be deleted from settings.
+ */
+export interface StoredLogin {
+  origin: string;
+  username: string;
+  password: string;
+  savedAt: number;
 }
 
 export interface TabInfo {
@@ -59,6 +88,21 @@ export interface TabInfo {
   canGoForward: boolean;
   zoom: number;
   error: string | null;
+  pinned: boolean;
+  private: boolean;
+  dark: boolean;
+  reader: boolean;
+}
+
+/** What the page said under the pointer when it was right-clicked. */
+export interface ContextTarget {
+  linkUrl: string;
+  mediaUrl: string;
+  selectionText: string;
+  pageUrl: string;
+  isEditable: boolean;
+  x: number;
+  y: number;
 }
 
 export type EngineEvent =
@@ -77,8 +121,15 @@ export type EngineEvent =
   | { type: "failed"; hostId: string; url: string; code: number; description: string }
   | { type: "blocked"; hostId: string; url: string; reason: string }
   | { type: "popup-blocked"; hostId: string; url: string | null }
+  | { type: "popup"; hostId: string; url: string }
   | { type: "crashed"; hostId: string; reason: string }
   | { type: "zoom"; hostId: string; zoom: number }
+  | { type: "fullscreen"; hostId: string; on: boolean }
+  | { type: "dark"; hostId: string; on: boolean }
+  | { type: "reader"; hostId: string; on: boolean }
+  | { type: "context-menu"; hostId: string; target: ContextTarget }
+  | { type: "login-captured"; hostId: string; origin: string; username: string; password: string }
+  | { type: "permission-ask"; requestId: number; permission: string; origin: string }
   | {
       type: "snapshot";
       hostId: string;
@@ -98,6 +149,12 @@ export interface EngineCapabilities {
   snapshot: boolean;
   favicon: boolean;
   downloads: boolean;
+  /** Whether a download can be paused and resumed. */
+  pauseDownloads: boolean;
+  /** Whether per-site rules (images, scripts, cookies, autoplay, dark) apply. */
+  siteRules: boolean;
+  /** Whether the page can be captured as a PNG. */
+  capture: boolean;
   /** Whether pages that refuse framing still load. Only true for the Chromium engine. */
   unframeableSites: boolean;
 }

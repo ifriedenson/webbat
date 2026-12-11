@@ -66,3 +66,61 @@ export function tabLabel(title: string, url: string): string {
   if (trimmed) return trimmed;
   return labelForUrl(url);
 }
+
+export interface PinnableTab extends TabLike {
+  pinned?: boolean;
+}
+
+/**
+ * Pinned tabs sit at the front of the strip in the order they were pinned.
+ * This is a stable sort, so unpinned tabs keep their relative order.
+ */
+export function orderTabs<T extends PinnableTab>(tabs: T[]): T[] {
+  const pinned = tabs.filter((tab) => tab.pinned === true);
+  const rest = tabs.filter((tab) => tab.pinned !== true);
+  return pinned.concat(rest);
+}
+
+export function pinTab<T extends PinnableTab>(tabs: T[], id: string, pinned: boolean): T[] {
+  const next = tabs.map((tab) => (tab.id === id ? { ...tab, pinned } : tab));
+  return orderTabs(next);
+}
+
+/** How many closed tabs are remembered for "restore closed tab". */
+export const MAX_CLOSED_TABS = 10;
+
+export interface ClosedTab {
+  url: string;
+  title: string;
+  pinned: boolean;
+}
+
+/** Push a closed tab onto the stack, keeping the most recent ones. */
+export function rememberClosed(
+  stack: ClosedTab[],
+  entry: ClosedTab,
+  max = MAX_CLOSED_TABS,
+): ClosedTab[] {
+  if (!entry.url) return stack.slice();
+  return [entry, ...stack].slice(0, max);
+}
+
+/** Take the most recently closed tab off the stack. */
+export function popClosed(stack: ClosedTab[]): { tab: ClosedTab | null; stack: ClosedTab[] } {
+  if (stack.length === 0) return { tab: null, stack: [] };
+  return { tab: stack[0], stack: stack.slice(1) };
+}
+
+/** URLs worth restoring: real pages only, in the order they were open. */
+export function sessionUrls(urls: unknown, isNavigable: (url: string) => boolean): string[] {
+  if (!Array.isArray(urls)) return [];
+  const out: string[] = [];
+  for (const url of urls) {
+    if (typeof url !== "string" || !url) continue;
+    if (!isNavigable(url)) continue;
+    if (out.includes(url)) continue;
+    out.push(url);
+    if (out.length >= 40) break;
+  }
+  return out;
+}

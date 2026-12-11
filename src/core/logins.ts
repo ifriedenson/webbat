@@ -1,0 +1,83 @@
+/**
+ * Remembered logins: one entry per origin, stored in the plugin's data file.
+ *
+ * This is deliberately small: WebBat can fill a username and a password field
+ * on a page it already has open, and nothing else. There is no password
+ * manager, no sync and no keychain: the value is plain text in data.json, which
+ * is why the feature is off until the user turns it on.
+ */
+
+import type { StoredLogin } from "../types";
+
+export const MAX_LOGINS = 50;
+
+export function originKey(url: string): string {
+  const value = (url ?? "").trim();
+  if (!value) return "";
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+export function findLogin(logins: StoredLogin[] | undefined, urlOrOrigin: string): StoredLogin | null {
+  const origin = originKey(urlOrOrigin);
+  if (!origin || !Array.isArray(logins)) return null;
+  return logins.find((entry) => entry.origin === origin) ?? null;
+}
+
+/** Save one login per origin; saving again replaces the old value. */
+export function saveLogin(
+  logins: StoredLogin[],
+  input: { origin: string; username: string; password: string },
+  now: number = Date.now(),
+  max = MAX_LOGINS,
+): StoredLogin[] {
+  const origin = originKey(input.origin);
+  const username = (input.username ?? "").trim();
+  if (!origin || !username || !input.password) return logins.slice();
+  const next = logins.filter((entry) => entry.origin !== origin);
+  next.unshift({ origin, username, password: input.password, savedAt: now });
+  return next.slice(0, max);
+}
+
+export function forgetLogin(logins: StoredLogin[], origin: string): StoredLogin[] {
+  const key = originKey(origin);
+  return logins.filter((entry) => entry.origin !== key);
+}
+
+/** Host shown in settings, without the scheme. */
+export function originLabel(origin: string): string {
+  const key = originKey(origin);
+  if (!key) return (origin ?? "").trim();
+  try {
+    return new URL(key).host;
+  } catch {
+    return key;
+  }
+}
+
+export function sanitizeLogins(raw: unknown): StoredLogin[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: StoredLogin[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as Partial<StoredLogin>;
+    if (typeof candidate.origin !== "string" || typeof candidate.password !== "string") continue;
+    const origin = originKey(candidate.origin);
+    if (!origin || seen.has(origin)) continue;
+    if (typeof candidate.username !== "string") continue;
+    seen.add(origin);
+    out.push({
+      origin,
+      username: candidate.username.slice(0, 200),
+      password: candidate.password,
+      savedAt: Number.isFinite(candidate.savedAt) ? (candidate.savedAt as number) : Date.now(),
+    });
+  }
+  return out.slice(0, MAX_LOGINS);
+}

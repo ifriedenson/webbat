@@ -11,6 +11,7 @@ import type {
   EngineEvent,
   PageSnapshot,
   Rect,
+  SiteRules,
 } from "../types";
 import { labelForUrl } from "../core/url";
 import type { BrowserEngine, EngineListener, HostOptions, PageHost } from "./engine";
@@ -21,6 +22,7 @@ class FrameHost implements PageHost {
   private zoom = 1;
   private engine: FrameEngine;
   private currentUrl = "";
+  private dark = false;
 
   constructor(engine: FrameEngine, id: string) {
     this.engine = engine;
@@ -63,10 +65,19 @@ class FrameHost implements PageHost {
   reload(): void {
     if (this.frame) this.frame.src = this.currentUrl;
   }
+  hardReload(): void {
+    // A frame has no separate cache to skip; re-assigning the source is the
+    // closest thing to a reload that ignores what is already there.
+    try {
+      this.frame?.contentWindow?.location.reload();
+    } catch {
+      if (this.frame) this.frame.src = this.currentUrl;
+    }
+  }
   stop(): void {}
   setZoom(zoom: number): number {
     this.zoom = Math.min(3, Math.max(0.4, zoom));
-    if (this.frame) this.frame.style.transform = this.zoom === 1 ? "" : `scale(${this.zoom})`;
+    this.applyTransform();
     return this.zoom;
   }
   getZoom(): number {
@@ -92,6 +103,32 @@ class FrameHost implements PageHost {
       return null;
     }
   }
+  async source(): Promise<string | null> {
+    try {
+      return this.frame?.contentDocument?.documentElement?.outerHTML ?? null;
+    } catch {
+      return null;
+    }
+  }
+  async capture(): Promise<string | null> {
+    // A frame is part of Obsidian's own surface, not a separate Electron
+    // webContents, so there is nothing here that can be captured on its own.
+    return null;
+  }
+  reader(): void {
+    // Reader mode rewrites the page; a cross-origin frame cannot be reached.
+  }
+  setDark(on: boolean): void {
+    // A CSS filter on the frame element works whatever the page allows.
+    this.dark = on;
+    this.applyTransform();
+    this.engine.emit({ type: "dark", hostId: this.id, on });
+  }
+  fillLogin(): void {
+    // Forms inside a cross-origin frame are not reachable from the renderer.
+  }
+  downloadUrl(): void {}
+  setRules(): void {}
   faviconDataUrl(): string | null {
     return null;
   }
@@ -106,6 +143,14 @@ class FrameHost implements PageHost {
     this.frame?.remove();
     this.frame = null;
   }
+
+  private applyTransform(): void {
+    if (!this.frame) return;
+    const scale = this.zoom === 1 ? "" : `scale(${this.zoom})`;
+    const invert = this.dark ? "invert(1) hue-rotate(180deg)" : "";
+    this.frame.style.transform = scale;
+    this.frame.style.filter = invert;
+  }
 }
 
 export class FrameEngine implements BrowserEngine {
@@ -117,6 +162,9 @@ export class FrameEngine implements BrowserEngine {
     snapshot: false,
     favicon: false,
     downloads: false,
+    pauseDownloads: false,
+    siteRules: false,
+    capture: false,
     unframeableSites: false,
   };
   readonly downloadDirectory = "";
@@ -147,9 +195,22 @@ export class FrameEngine implements BrowserEngine {
   }
 
   showItemInFolder(): void {}
+  openPath(): void {}
   openExternal(url: string): void {
     window.open(url, "_blank");
   }
+  pauseDownload(): boolean {
+    return false;
+  }
+  resumeDownload(): boolean {
+    return false;
+  }
+  cancelDownload(): boolean {
+    return false;
+  }
+  answerPermission(): void {}
+  setSiteRules(_rules: Record<string, SiteRules>): void {}
+  setRememberLogins(_on: boolean): void {}
   dispose(): void {
     this.listeners.clear();
   }

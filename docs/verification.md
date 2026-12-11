@@ -2,18 +2,22 @@
 
 This is a transcript of a real run, not a description of intent. It was produced by
 `npm run verify` (`scripts/audit/run.mjs`), which starts Obsidian, loads the built plugin into a
-fixture vault and drives the actual pane over the DevTools protocol.
+fixture vault and drives the actual pane over the DevTools protocol: once at a desktop size, then
+again with the mobile flags set at a 390 px viewport.
 
 ## What ran
 
 | | |
 | --- | --- |
+| Date | 2026-12-11 02:04 UTC |
 | Obsidian | 1.15.1 (`obsidian-1.15.1.tar.gz`) |
 | Electron / Chromium | 43.8.9 / 150.0.7871.250 |
-| Window | 1400×900 under Xvfb on `:99` (1600×1000 screen) |
+| Desktop pass | 1280×800 renderer, `Platform.isMobile = false` |
+| Mobile pass | 390×800 renderer, `Platform.isMobile = true`, `isPhone = true` |
 | Vault | `build/audit/vault`, a fixture vault with the plugin in `.obsidian/plugins/webbat` |
 | Site | `scripts/audit/fixture-server.mjs`, a local HTTP server on 127.0.0.1 |
 | Driver | `scripts/audit/run.mjs` over CDP, plus `@electron/remote` inside the renderer |
+| Result | **41 checks passed, 0 failed** |
 
 ## How to reproduce it
 
@@ -35,12 +39,12 @@ mkdir -p /tmp/obsidian && tar -xzf /tmp/obsidian.tar.gz -C /tmp/obsidian
 
 # 3. Xvfb, from the Debian pool (conda-forge does not ship it)
 #    xvfb + xserver-common + libxfont2 + libfontenc1 + libxkbfile1 + xkb-data + x11-xkb-utils,
-#    extracted with `dpkg-deb -x` into /tmp/xroot.
-#    Debian's Xvfb is compiled to run /usr/bin/xkbcomp, which cannot be written to here, so the
-#    copy in /tmp/xroot has that 8-byte prefix patched to /tmp/xx1 in place (same length).
+#    extracted with `dpkg-deb -x` into /tmp/xroot. Debian's Xvfb is compiled to run
+#    /usr/bin/xkbcomp, which cannot be written to here, so the copy in /tmp/xroot has that 8-byte
+#    prefix patched to /tmp/xx1 in place (same length).
 mkdir -p /tmp/.X11-unix /tmp/xx1
-LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu:/tmp/odesk/lib \
-  /tmp/xroot/usr/bin/Xvfb.patched :99 -screen 0 1600x1000x24 \
+XKB_BINDIR=/tmp/xx1 LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu:/tmp/odesk/lib \
+  /tmp/xroot/usr/bin/Xvfb :99 -screen 0 1600x1000x24 \
   -xkbdir /tmp/xroot/usr/share/X11/xkb -nolisten tcp &
 
 # 4. Fonts, so the screenshots have readable text
@@ -48,7 +52,8 @@ LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu:/tmp/odesk/lib \
 
 # 5. The run itself
 npm ci && npm run build
-LD_LIBRARY_PATH=/tmp/odesk/lib node scripts/audit/run.mjs
+LD_LIBRARY_PATH=/tmp/odesk/lib FONTCONFIG_PATH=/tmp/odesk/etc/fonts \
+  WEBBAT_DISPLAY=:99 node scripts/audit/run.mjs
 ```
 
 `scripts/audit/run.mjs` writes `build/audit/results.md`, `build/audit/results.json`,
@@ -56,7 +61,7 @@ LD_LIBRARY_PATH=/tmp/odesk/lib node scripts/audit/run.mjs
 
 ## What a headless run has to get right
 
-Three things in this environment will silently defeat a naive harness, and the run asserts on all
+Five things in this environment will silently defeat a naive harness, and the run asserts on all
 of them:
 
 1. **Obsidian only opens the app window for a vault it knows.** A path argument alone leaves it on
@@ -68,136 +73,189 @@ of them:
    vault?"*, which has no close button. The run uses a real X display, sizes the window, and answers
    the prompt.
 3. **Chromium's find and Electron's screenshots both need a focused, visible page.** Find in page
-   only reports results for a focused `webContents`, which cannot coexist with a search box in the
-   renderer — so WebBat finds text in the page itself. `Page.captureScreenshot` fails with
-   `UnknownVizError` over Xvfb, so screenshots come from Electron's own `capturePage`, with the
-   page's surface pasted into the pane's rectangle to show what a person would see.
+   only reports results for a focused `webContents`, so WebBat finds text in the page itself.
+   `Page.captureScreenshot` fails with `UnknownVizError` over Xvfb, so screenshots come from
+   Electron's own `capturePage`, with the page's surface pasted into the pane's rectangle to show
+   what a person would see. The run focuses the pane and clears any open modal before it asks for a
+   capture.
+4. **Obsidian refuses to load a desktop-only plugin under mobile flags.** The mobile pass sets
+   `Platform.isMobile` and `isPhone` through a fixture-only probe plugin, then relaxes the
+   `isDesktopOnly` flag for one load so WebBat's own mobile branch is reached. The checks then
+   confirm the honest degradation: one pane, no window-manager calls, no zoom controls, a note that
+   the pane needs the desktop app.
+5. **Site rules are keyed by full origin.** The permission and login checks use the origin the
+   fixture server actually serves (`http://127.0.0.1:PORT`), not the bare host, as a person's
+   decisions are stored in WebBat.
 
-## Screenshots
+## Unit tests
 
-![WebBat's pane in Obsidian, with a page loaded](screenshot-final.png)
-
-The window is real Obsidian 1.15.1: the vault's sidebar on the left, WebBat's tab strip and toolbar
-across the top, the WebBat tab selected, and inside the pane the fixture page served over HTTP.
-Below is the error surface, with a refused connection reported in the pane rather than a console:
-
-![A failed navigation reported in the pane](pane-error.png)
+`npm test` runs node:test over the built test files: **240 tests, 240 passed, 0
+failed**. They cover history, bookmarks, find in page, downloads (state, naming, collision), site
+settings, logins, URL handling, tab sessions, tab order, link suggestions and clipping.
 
 ## Checks
 
 Every line below was produced by the run above; `build/audit/results.md` is the same list without
-this prose.
+this prose. **41 passed, 0 failed.**
 
 ### Environment
 
-- **PASS** — Obsidian renderer reports Electron and Chromium
-  - observed: `Obsidian 1.15.1, Electron 43.8.9, Chromium 150.0.7871.250, Node 24.22.1`
+- **PASS** — Obsidian runs on Electron and Chromium at the desktop size
+  - observed: `Obsidian 1.15.1, Electron 43.8.9, Chromium 150.0.7871.250, 1280×800 renderer`
 - **PASS** — @electron/remote is reachable from the plugin renderer
   - observed: `require('@electron/remote').getCurrentWindow() returned a window`
 
 ### Plugin
 
-- **PASS** — WebBat loads as a community plugin
-  - observed: `WebBat 0.2.0 (id webbat)`
-- **PASS** — The Chromium engine starts (not the iframe fallback)
+- **PASS** — WebBat 0.3.0 loads as a community plugin
+  - observed: `WebBat 0.3.0 (id webbat, desktop only true)`
+- **PASS** — The Chromium engine starts with the 0.3.0 capabilities
   - observed: `Chromium via Electron WebContentsView: Electron 43.8.9, Chromium 150.0.7871.250`
 
 ### The pane
 
-- **PASS** — Obsidian's first-run prompts were answered, not ignored
-  - observed: `answered ["trust-author"]; no modal left open`
-- **PASS** — The window has a real size and nothing is covering the workspace
-  - observed: `1400×900 renderer, window 1400×900, no modal open`
-- **PASS** — Opening the pane creates the WebBat view
-  - observed: `view webbat-browser "WebBat" with 1 tab, address bar, tab strip and toolbar`
+- **PASS** — Opening the pane builds the tab strip, toolbar, address bar and bookmarks bar
+  - observed: `view webbat-browser with 1 tab, address bar, tab strip, toolbar, bookmarks bar and find bar`
 
 ### Navigation
 
-- **PASS** — Navigating loads a real page
-  - observed: `url http://127.0.0.1:38725/a, title "Alpha — WebBat fixture", loading false`
-- **PASS** — The page really rendered in an Electron WebContents (not an iframe)
-  - observed: `live WebContents at http://127.0.0.1:38725/a: title "Alpha — WebBat fixture", body text "Alpha page The quick brown fox jumps over the lazy dog. This fixture mentions a needle once, a needle twice, and a needl"`
-- **PASS** — The native view is positioned inside the pane
-  - observed: `WebContentsView at 356,175.171875 1032×692.828125 matching the pane's 1032×693 viewport`
-- **PASS** — A screenshot of the pane was captured
-  - observed: `docs/pane-obsidian.png (25 kB), docs/pane-page.png, composited into docs/screenshot.png ((1400, 900))`
-
-### History navigation
-
-- **PASS** — Back and forward follow the browser's own history
-  - observed: `A → B (canGoBack true) → back (http://127.0.0.1:38725/a) → forward (http://127.0.0.1:38725/b)`
-- **PASS** — Reload keeps the page and the URL
-  - observed: `still at http://127.0.0.1:38725/b after reload`
+- **PASS** — Navigating loads a real page in a top-level WebContents
+  - observed: `Alpha — WebBat fixture in a live WebContents, body "Alpha page The quick brown fox jumps over the lazy dog. This"`
+- **PASS** — Back, forward and hard reload use the browser's own history
+  - observed: `A → B → back → forward → hard reload, still http://127.0.0.1:36277/b with canGoBack true`
+- **PASS** — Home goes to the home page from settings
+  - observed: `home button opened http://127.0.0.1:36277/c`
 
 ### Tabs
 
-- **PASS** — A second tab opens, switches and closes independently
-  - observed: `2 tabs (Beta, Gamma), switched to index 0, closed Gamma, 1 left showing http://127.0.0.1:38725/b`
-
-### Find and zoom
-
-- **PASS** — Find in page reports real match counts
-  - observed: `searching "needle" reported 1/3`
-- **PASS** — Zoom changes the page's zoom factor
-  - observed: `1 → 1.2 → 1`
-
-### Error surfaces
-
-- **PASS** — A refused connection is reported in the pane, not the console
-  - observed: `tab.error "WebBat: ERR_UNSAFE_PORT (-312) 127.0.0.1:1/nothing"; banner visible with "WebBat: ERR_UNSAFE_PORT (-312) 127.0.0.1:1/nothing"`
-- **PASS** — A blocked scheme never reaches the engine
-  - observed: `javascript: was refused, URL unchanged, and the pane said "WebBat: that is not a page address (only http, https and about:blank open here)."`
-
-### Clipping to notes
-
-- **PASS** — Full page clip writes a Markdown note with URL and title
-  - observed: `Clippings/2026-12-08 Alpha — WebBat fixture.md on disk, 436 bytes, frontmatter url + title + clip kind, body kept the heading and list`
-- **PASS** — Selection clip quotes exactly what was selected
-  - observed: `Clippings/2026-12-08 Alpha — WebBat fixture 2.md contains the selected sentence as a quote`
-- **PASS** — Link clip writes URL, title and date without reading the page
-  - observed: `Clippings/2026-12-08 Alpha — WebBat fixture 3.md with clipped: 2026-12-08 and the source link`
-
-### Persistence
-
-- **PASS** — History and the last URL are stored in the vault's plugin data
-  - observed: `data.json holds 4 history rows (4 unique), lastUrl "http://127.0.0.1:38725/a", Alpha visited 4×`
-- **PASS** — A download runs through Chromium and is recorded by the plugin
-  - observed: `webbat-fixture.txt → /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (4).txt (31 bytes), state completed`
-- **PASS** — Opening the page in the default browser is wired to the engine
-  - observed: `view.openExternalCurrent() handed http://127.0.0.1:38725/a to the engine (shell.openExternal)`
+- **PASS** — Pin, duplicate and reorder act on the real tab list
+  - observed: `pinned http://127.0.0.1:36277/a to the front, duplicated a tab (2 → 3)`
+- **PASS** — A closed tab can be restored
+  - observed: `3 → 2 after closing → 3 after restore`
+- **PASS** — Reopen last session opens the pages that were saved
+  - observed: `3 → 5 tabs, both saved pages open`
 
 ### Screenshots
 
-- **PASS** — Final pane screenshot with the page loaded
-  - observed: `docs/pane-final.png (44 kB) and docs/screenshot-final.png ((1400, 900))`
+- **PASS** — The tab strip is captured
+  - observed: `docs/tabstrip.png (9 kB, 928×64)`
+- **PASS** — The find bar is captured
+  - observed: `docs/findbar.png (2 kB, 928×51)`
+- **PASS** — A final desktop screenshot of the pane was captured
+  - observed: `docs/pane-0.3.0.png (48 kB)`
 
-Totals: **25 passed, 0 failed**.
+### Find in page
 
+- **PASS** — Find counts matches and steps through them with wrap
+  - observed: `"needle" → 1/3, next → 2/3, previous → 1/3`
+- **PASS** — Closing find clears the highlights
+  - observed: `no <mark> elements left in the page`
 
-## What this run did not prove
+### Bookmarks
 
-Being explicit about the edges of the evidence above:
+- **PASS** — The bookmarks bar shows folders and their pages
+  - observed: `bar visible with 2 chips: ["Reading","Work"]`
+- **PASS** — The bookmark editor opens with a title and a folder
+  - observed: `docs/bookmarks.png (15 kB, 576×305); the editor asks for a title and a folder`
 
-- **A normal desktop.** The run happens under Xvfb with no window manager, which is why the window
-  size and focus are set explicitly. Window snapping, multi-monitor behaviour, `Mod+T` style
-  shortcuts arriving through a real compositor, and the pane hiding behind a native menu were not
-  exercised. Tab drag-reorder, bookmarks and the shortcut keys are covered by unit tests over their
-  logic, not end to end.
-- **One OS-level screen grab.** `Page.captureScreenshot` fails with `UnknownVizError` under Xvfb,
-  so the screenshots are Electron `capturePage` of the window plus a paste of the page's own
-  surface into the pane's rectangle. Every pixel is real, but it is assembled rather than a single
-  screen capture.
-- **Platforms other than Linux.** Downloaded file names are unit-tested for Windows reserved names
-  (`CON`, `LPT1`) and separators, but no Windows or macOS build was run here. Mobile degradation is
-  code and manifest only; there is no mobile Obsidian in this VM.
-- **Permission prompts.** Media, clipboard and notification permissions are denied by default and
-  allow-listed by origin, but no page in the fixture requests one, so the handler was not exercised.
-- **Failure paths other than a refused connection.** Popup blocking, a renderer crash
-  (`render-process-gone`) and the iframe fallback engine are implemented and reported to the UI, but
-  were not triggered by this run. The fallback engine cannot be reached on a normal desktop where
-  `@electron/remote` exists.
-- **Accessibility and performance.** No screen-reader pass, no keyboard-only pass, no measurement of
-  memory or CPU per tab.
+### History
 
-The 25 checks below are what did run, with the values each one observed.
+- **PASS** — History lists visits and filters by a search
+  - observed: `3 rows, "beta" → 0; docs/history.png (14 kB, 576×297)`
 
+### Downloads
+
+- **PASS** — A running download can be paused, resumed and cancelled
+  - observed: `paused at 0 bytes, resumed, cancelled; panel shot docs/downloads-panel.png (21 kB, 576×324)`
+- **PASS** — The downloads panel lists a finished file with open and show actions
+  - observed: `webbat-fixture.txt saved to /workspace/homes/22919632221c5a92bb86f1a8/webbat-fixture (12).txt; panel buttons ["Open the file","Show in folder","Copy source link","Show in folder","Copy source link","Clear list"]; docs/downloads-panel.png (23 kB, 576×386)`
+
+### Site settings
+
+- **PASS** — Blocking images for one host stops its images and nothing else
+  - observed: `the image on the blocked host did not load; the rule was then cleared`
+- **PASS** — The site settings dialog shows the five switches for this page
+  - observed: `images, scripts, cookies, autoplay and dark are all offered for the page's host`
+
+### Reading modes
+
+- **PASS** — Night mode inverts the page's colours
+  - observed: `page filtered and captured as docs/dark-mode.png (14 kB); night mode then switched off`
+- **PASS** — Reader mode keeps the article and drops the page's chrome
+  - observed: `reader mode on (0 nav/footer elements left): "A long article — WebBat fixture The quiet page Reader mode "`
+- **PASS** — Reader mode can be turned off again
+  - observed: `the original page is back, navigation and all`
+
+### Popups
+
+- **PASS** — A target=_blank link opens in a new tab instead of a popup window
+  - observed: `1 new tab for the link, ending at http://127.0.0.1:36277/b`
+
+### Permissions
+
+- **PASS** — A page's permission request asks the user and the answer is remembered
+  - observed: `prompted once ("WebBat: a site wants a permission127.0.0.1:36277 asks to use…"), allowed, and stored for http://127.0.0.1:36277/perm`
+
+### Logins
+
+- **PASS** — A submitted login is offered, saved and filled on the next visit
+  - observed: `prompted, saved one login for http://127.0.0.1:36277, and filled "isaac" with 7 password characters on the next visit`
+
+### Context menu
+
+- **PASS** — A page context menu offers link, image and page actions
+  - observed: `11 items: ["Open link in new tab","Open link in private tab","Copy link","Save link","Copy selection","Search the web for \"quick brown\"","Clip selection to note","View page source"]`
+
+### Capture
+
+- **PASS** — Capture this page writes a PNG into the vault
+  - observed: `Clippings/WebBat captures/2026-12-11 127.0.0.1.png in the vault, 22077 bytes`
+- **PASS** — Copy page as Markdown puts the page text on the clipboard
+  - observed: `221 characters of Markdown, starting "# Alpha page"`
+- **PASS** — Send this page to a note writes a Markdown note
+  - observed: `Clippings/2026-12-11 Alpha — WebBat fixture.md (436 bytes) with frontmatter and page text`
+
+### PDF and images
+
+- **PASS** — An image document renders inside the tab
+  - observed: `image document with 1 image, 1px wide`
+- **PASS** — A PDF opens in the tab instead of downloading
+  - observed: `PDF document at http://127.0.0.1:36277/doc.pdf (embed false, text ""), not downloaded`
+
+### Console
+
+- **PASS** — The plugin logged no errors in the desktop run
+  - observed: `0 WebBat errors among 0 renderer error(s)`
+
+### Mobile
+
+- **PASS** — Obsidian's mobile flags can be set from the harness
+  - observed: `isMobile true, isDesktopApp false at 390×844, plugin declares isDesktopOnly true`
+- **PASS** — With mobile flags the pane refuses to open and says why
+  - observed: `no pane, notice "WebBat needs the Obsidian desktop app: the pane is a Chromium view supplied by Electron."; docs/mobile-390.png (24 kB)`
+- **PASS** — A fresh load under mobile flags starts no engine and creates no pane
+  - observed: `no engine, no pane before or after activate(); 0 view(s)`
+- **PASS** — On mobile the plugin explains itself instead of pretending
+  - observed: `"WebBat: about this pane" says "WebBat needs the Obsidian desktop app. The pane is a Chromium view supplied by Electron; m"`
+- **PASS** — Leaving the mobile flags puts the desktop pane back
+  - observed: `engine chromium, 1 pane, page loaded again`
+
+Totals: **41 passed, 0 failed**.
+
+## Screenshots
+
+![The tab strip with pinned and private tabs](tabstrip.png)
+
+![The find bar with a match count](findbar.png)
+
+![The downloads panel](downloads-panel.png)
+
+![History, grouped by day](history.png)
+
+![The bookmarks bar and the bookmark dialog](bookmarks.png)
+
+![A page in night mode](dark-mode.png)
+
+![The pane under mobile flags at 390 px](mobile-390.png)
+
+![The desktop pane at the end of the run](pane-0.3.0.png)

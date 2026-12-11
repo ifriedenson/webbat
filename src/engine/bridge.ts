@@ -28,7 +28,7 @@ export const PAGE_SNAPSHOT_SCRIPT = String.raw`(function () {
     out.html = String(clone.outerHTML || "");
   } catch (e) {}
   return out;
-})()`;
+})`;
 
 /**
  * Find-in-page, run inside the page.
@@ -126,11 +126,199 @@ export const PAGE_FIND_SCRIPT = String.raw`(function (text, options) {
 })`;
 
 /**
- * Bridge source. Evaluated in the Electron main process as
- * `(function (electron, config, snapshotScript) { ... })` and then called once.
- * No backticks or template literals inside: this lives in a template string.
+ * Reader mode, run inside the page.
+ *
+ * Firefox's reader view runs Readability over a copy of the page; this is a
+ * smaller version of the same idea: keep the article element (or main), drop
+ * the furniture, and lay the text out in one column. The first call saves the
+ * original body so the second call can put it back. A reload also ends reader
+ * mode, because the saved copy lives only in the page's own memory.
  */
-export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScript, findScript) {
+export const PAGE_READER_SCRIPT = String.raw`(function () {
+  var state = window.__webbatReader;
+  if (state && state.on) {
+    try {
+      if (typeof state.html === "string") { document.body.innerHTML = state.html; }
+      if (typeof state.bg === "string") { document.body.style.backgroundColor = state.bg; }
+      else { document.body.style.removeProperty("background-color"); }
+      if (typeof state.color === "string") { document.body.style.color = state.color; }
+      else { document.body.style.removeProperty("color"); }
+      if (typeof state.title === "string") { document.title = state.title; }
+      window.__webbatReader = { on: false };
+    } catch (e) {}
+    return false;
+  }
+
+  var source = document.querySelector("article") || document.querySelector("main") || document.querySelector("[role=main]") || document.body;
+  if (!source) { return false; }
+
+  var clone = source.cloneNode(true);
+  var junk = clone.querySelectorAll("script,style,noscript,template,svg,canvas,iframe,object,embed,form,input,select,textarea,button,nav,footer,aside,[role=navigation],[role=banner],[aria-hidden=true],[role=complementary]");
+  for (var i = junk.length - 1; i >= 0; i--) { if (junk[i].parentNode) { junk[i].parentNode.removeChild(junk[i]); } }
+
+  try {
+    var images = clone.querySelectorAll("img");
+    for (var k = 0; k < images.length; k++) {
+      var src = images[k].getAttribute("src") || "";
+      if (src && !/^data:/i.test(src)) {
+        try { images[k].setAttribute("src", new URL(src, location.href).toString()); } catch (e) {}
+        images[k].removeAttribute("srcset");
+        images[k].removeAttribute("sizes");
+      }
+    }
+    var links = clone.querySelectorAll("a");
+    for (var a = 0; a < links.length; a++) {
+      var href = links[a].getAttribute("href") || "";
+      if (href && !href.startsWith("#")) {
+        try { links[a].setAttribute("href", new URL(href, location.href).toString()); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+
+  var text = String(clone.textContent || "").replace(/\s+/g, " ").trim();
+  if (text.length < 200) { return false; }
+
+  var frame = document.createElement("div");
+  frame.setAttribute("data-webbat-reader", "1");
+  frame.style.cssText = "max-width:42rem;margin:0 auto;padding:2.5rem 1.5rem 4rem;font-family:Georgia,'Iowan Old Style','Times New Roman',serif;font-size:19px;line-height:1.7;color:#1b1b1b;background:#fbfbf8;";
+  var heading = document.createElement("h1");
+  heading.textContent = String(document.title || "");
+  heading.style.cssText = "font-size:1.9rem;line-height:1.25;margin:0 0 1.5rem;";
+  frame.appendChild(heading);
+
+  var body = document.createElement("div");
+  body.innerHTML = String(clone.outerHTML || "");
+  var inner = body.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,figure,img,table,a");
+  for (var n = 0; n < inner.length; n++) {
+    var tag = inner[n].tagName;
+    if (tag === "IMG") {
+      inner[n].style.cssText = "max-width:100%;height:auto;display:block;margin:1.5rem 0;";
+    } else if (tag === "PRE") {
+      inner[n].style.cssText = "white-space:pre-wrap;word-wrap:break-word;background:#f1f1ea;padding:1rem;border-radius:6px;font-size:0.85em;";
+    } else if (tag === "BLOCKQUOTE") {
+      inner[n].style.cssText = "margin:1.5rem 0;padding-left:1rem;border-left:3px solid #d8d8cf;color:#4a4a45;";
+    } else if (tag === "A") {
+      inner[n].style.cssText = "color:#1d4ed8;";
+    }
+  }
+  frame.appendChild(body);
+
+  try {
+    window.__webbatReader = {
+      on: true,
+      html: String(document.body.innerHTML),
+      bg: String(document.body.style.backgroundColor || ""),
+      color: String(document.body.style.color || ""),
+      title: String(document.title || "")
+    };
+    document.body.innerHTML = "";
+    document.body.appendChild(frame);
+    document.body.style.backgroundColor = "#fbfbf8";
+    document.body.style.color = "#1b1b1b";
+    document.title = String(document.title || "") + " (reader)";
+  } catch (e) {
+    window.__webbatReader = { on: false };
+    return false;
+  }
+  return true;
+})`;
+
+/**
+ * Remember-and-fill, run inside the page.
+ *
+ * Called with a saved { username, password } it fills the first password field
+ * and the text field just before it. It also installs one capture-phase submit
+ * listener that writes what was typed into sessionStorage, which survives the
+ * navigation the submit causes; the bridge reads it back on the next load and
+ * clears it. Nothing here talks to the network.
+ */
+export const PAGE_AUTOFILL_SCRIPT = String.raw`(function (creds) {
+  var options = creds || {};
+  var origin = "";
+  try { origin = String(location.origin || ""); } catch (e) { origin = ""; }
+
+  function isBefore(a, b) {
+    try { return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); } catch (e) { return false; }
+  }
+
+  function textFields(scope) {
+    return (scope || document).querySelectorAll("input[type=text],input[type=email],input:not([type])");
+  }
+
+  var password = document.querySelector("input[type=password]");
+  if (password && (options.username || options.password) && !password.value) {
+    try {
+      password.value = String(options.password || "");
+      password.dispatchEvent(new Event("input", { bubbles: true }));
+      password.dispatchEvent(new Event("change", { bubbles: true }));
+      var fields = textFields(password.form || document);
+      for (var i = fields.length - 1; i >= 0; i--) {
+        var field = fields[i];
+        if (!isBefore(field, password)) { continue; }
+        if (String(field.value || "").trim()) { continue; }
+        field.value = String(options.username || "");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+        break;
+      }
+    } catch (e) {}
+  }
+
+  function capture() {
+    try {
+      var secret = document.querySelector("input[type=password]");
+      if (!secret || !secret.value) { return; }
+      var username = "";
+      var candidates = textFields(secret.form || document);
+      for (var j = 0; j < candidates.length; j++) {
+        if (!isBefore(candidates[j], secret)) { continue; }
+        var value = String(candidates[j].value || "").trim();
+        if (value) { username = value; }
+      }
+      sessionStorage.setItem("__webbatLoginCapture", JSON.stringify({
+        origin: origin,
+        username: username,
+        password: String(secret.value)
+      }));
+    } catch (e) {}
+  }
+
+  if (!window.__webbatLoginHook) {
+    window.__webbatLoginHook = true;
+    document.addEventListener("submit", capture, true);
+    document.addEventListener("click", function (event) {
+      var target = event.target;
+      if (target && target.closest && target.closest("button[type=submit],input[type=submit]")) { capture(); }
+    }, true);
+  }
+  return true;
+})`;
+
+/** Block autoplay on a site: pause what is playing and refuse later play() calls. */
+export const PAGE_AUTOPLAY_SCRIPT = String.raw`(function () {
+  try {
+    var media = document.querySelectorAll("video,audio");
+    for (var i = 0; i < media.length; i++) { try { media[i].pause(); } catch (e) {} }
+    if (!window.__webbatAutoplay) {
+      window.__webbatAutoplay = true;
+      // A page can still call play(); it just never starts. Resolving instead of
+      // rejecting keeps a site's own error handlers quiet.
+      HTMLMediaElement.prototype.play = function () {
+        try { this.pause(); } catch (e) {}
+        return Promise.resolve();
+      };
+    }
+  } catch (e) {}
+  return true;
+})`;
+
+/**
+ * Bridge source. Evaluated in the Electron main process as
+ * `(function (electron, config, snapshotScript, findScript, readerScript, autofillScript, autoplayScript) { ... })`
+ * and then called once. No backticks or template literals inside: this lives in
+ * a template string.
+ */
+export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScript, findScript, readerScript, autofillScript, autoplayScript) {
   "use strict";
   if (globalThis.__webbatService) { return true; }
 
@@ -141,10 +329,23 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
   var ViewCtor = electron.WebContentsView || null;
   var events = [];
   var hosts = new Map();
+  var downloads = new Map();
+  var downloadStarted = new Map();
+  var pendingPermissions = new Map();
+  var permissionDecisions = config.permissionDecisions || {};
+  var siteRules = {};
   var seq = 0;
   var downloadSeq = 0;
-  var MAX_EVENTS = 1000;
+  var permissionSeq = 0;
+  var MAX_EVENTS = 2000;
+  var rememberLogins = config.rememberLogins === true;
+  var PERMISSION_TIMEOUT = 30000;
   var takenDownloadNames = new Set();
+
+  // A colour filter, not a site theme: it turns a light page dark and leaves
+  // photographs the right way round. Say so in the UI, because text colours
+  // that were designed for white paper can look odd.
+  var DARK_CSS = "html{background:#111 !important;filter:invert(1) hue-rotate(180deg);}img,video,picture,canvas,svg,iframe,[style*='background-image']{filter:invert(1) hue-rotate(180deg);}";
 
   var fs = null;
   try {
@@ -195,50 +396,277 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
     } catch (e) { return null; }
   }
 
+  function originOf(url) {
+    try { return String(new URL(String(url)).origin || ""); } catch (e) { return ""; }
+  }
+
+  function hostOf(url) {
+    try { return String(new URL(String(url)).hostname || "").replace(/^www\./i, "").toLowerCase(); } catch (e) { return ""; }
+  }
+
+  function isHttp(origin) {
+    return /^https?:\/\//i.test(String(origin || ""));
+  }
+
+  // ------------------------------------------------------------- permissions
+
+  function decisionFor(origin, permission) {
+    var answers = permissionDecisions[origin];
+    if (!answers) { return null; }
+    var value = answers[permission];
+    return typeof value === "boolean" ? value : null;
+  }
+
+  function settlePermission(requestId, granted) {
+    var pending = pendingPermissions.get(requestId);
+    if (!pending) { return false; }
+    pendingPermissions.delete(requestId);
+    clearTimeout(pending.timer);
+    push({ type: "permission", permission: pending.permission, origin: pending.origin, granted: granted });
+    try { pending.callback(granted); } catch (e) {}
+    return true;
+  }
+
+  // --------------------------------------------------------------- downloads
+
+  function downloadSnapshot(item, id, startedAt) {
+    var state = "progressing";
+    try { state = String(item.getState() || "progressing"); } catch (e) { state = "interrupted"; }
+    // Chromium keeps reporting a paused download as progressing; the flag is
+    // what tells the panel to offer Resume instead of Pause.
+    var paused = false;
+    try { paused = !!item.isPaused(); } catch (e) { paused = false; }
+    var canResume = false;
+    try { canResume = !!item.canResume(); } catch (e) { canResume = false; }
+    return {
+      id: id,
+      filename: String(item.getFilename() || ""),
+      savePath: String(item.getSavePath() || ""),
+      url: String(item.getURL() || ""),
+      mimeType: String(item.getMimeType() || ""),
+      totalBytes: Number(item.getTotalBytes() || 0),
+      receivedBytes: Number(item.getReceivedBytes() || 0),
+      state: state,
+      startedAt: startedAt,
+      canResume: canResume,
+      paused: paused
+    };
+  }
+
+  // ----------------------------------------------------------------- session
+
+  function wireRules(ses) {
+    if (ses.__webbatRules) { return; }
+    ses.__webbatRules = true;
+
+    // webRequest sees every request of the shared session, so the rule set is
+    // resolved through the webContents that made it: two tabs of the same
+    // partition can have different site settings.
+    ses.webRequest.onBeforeRequest(function (details, callback) {
+      var rules = rulesForWc(details.webContentsId);
+      if (!rules) { callback({}); return; }
+      if (rules.blockImages && details.resourceType === "image") { callback({ cancel: true }); return; }
+      if (rules.blockScripts && details.resourceType === "script") { callback({ cancel: true }); return; }
+      callback({});
+    });
+
+    ses.webRequest.onBeforeSendHeaders(function (details, callback) {
+      var rules = rulesForWc(details.webContentsId);
+      if (rules && rules.blockCookies) {
+        var headers = details.requestHeaders || {};
+        var keys = Object.keys(headers);
+        for (var i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === "cookie") { delete headers[keys[i]]; }
+        }
+        callback({ requestHeaders: headers });
+        return;
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    });
+
+    ses.webRequest.onHeadersReceived(function (details, callback) {
+      var rules = rulesForWc(details.webContentsId);
+      if (rules && rules.blockCookies && details.responseHeaders) {
+        var headers = details.responseHeaders;
+        var keys = Object.keys(headers);
+        for (var i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === "set-cookie") { delete headers[keys[i]]; }
+        }
+        callback({ responseHeaders: headers });
+        return;
+      }
+      callback({ responseHeaders: details.responseHeaders });
+    });
+  }
+
   function wireSession(partition) {
     var ses = session.fromPartition(partition);
-    if (ses.__webbatWired) { return ses; }
+    if (ses.__webbatWired) { wireRules(ses); return ses; }
     ses.__webbatWired = true;
 
     var allowed = config.permissions || [];
     ses.setPermissionRequestHandler(function (wc, permission, callback, details) {
-      var origin = (details && (details.requestingUrl || details.requestingOrigin)) || "";
-      var granted = allowed.indexOf(String(permission)) !== -1 && /^https?:\/\//i.test(origin);
-      push({ type: "permission", permission: String(permission), origin: origin, granted: granted });
-      callback(granted);
+      var name = String(permission);
+      var origin = String((details && (details.requestingUrl || details.requestingOrigin)) || "");
+      if (!isHttp(origin)) {
+        push({ type: "permission", permission: name, origin: origin, granted: false });
+        callback(false);
+        return;
+      }
+      var decided = decisionFor(origin, name);
+      if (decided !== null) {
+        push({ type: "permission", permission: name, origin: origin, granted: decided });
+        callback(decided);
+        return;
+      }
+      if (allowed.indexOf(name) !== -1) {
+        push({ type: "permission", permission: name, origin: origin, granted: true });
+        callback(true);
+        return;
+      }
+      // No remembered answer and no blanket allow: hold the callback and ask
+      // the pane. A page that never gets an answer is denied, not hung.
+      var requestId = ++permissionSeq;
+      var owner = entryForWcId(wc && wc.id);
+      var timer = setTimeout(function () {
+        var pending = pendingPermissions.get(requestId);
+        if (!pending) { return; }
+        pendingPermissions.delete(requestId);
+        push({ type: "permission", permission: name, origin: origin, granted: false });
+        try { pending.callback(false); } catch (e) {}
+      }, PERMISSION_TIMEOUT);
+      pendingPermissions.set(requestId, {
+        callback: callback,
+        timer: timer,
+        permission: name,
+        origin: origin,
+        hostId: owner ? owner.id : null
+      });
+      push({ type: "permission-ask", requestId: requestId, permission: name, origin: origin });
     });
-    ses.setPermissionCheckHandler(function () { return false; });
+
+    ses.setPermissionCheckHandler(function (wc, permission, requestingOrigin) {
+      var name = String(permission);
+      var origin = String(requestingOrigin || "");
+      if (!isHttp(origin)) { return false; }
+      var decided = decisionFor(origin, name);
+      if (decided !== null) { return decided; }
+      return allowed.indexOf(name) !== -1;
+    });
 
     ses.on("will-download", function (event, item) {
       var id = ++downloadSeq;
       var startedAt = Date.now();
-      function snapshot() {
-        return {
-          id: id,
-          filename: String(item.getFilename() || ""),
-          savePath: String(item.getSavePath() || ""),
-          url: String(item.getURL() || ""),
-          mimeType: String(item.getMimeType() || ""),
-          totalBytes: Number(item.getTotalBytes() || 0),
-          receivedBytes: Number(item.getReceivedBytes() || 0),
-          state: String(item.getState() || "progressing"),
-          startedAt: startedAt
-        };
-      }
+      downloads.set(id, item);
+      downloadStarted.set(id, startedAt);
       // Chromium needs a save path before the handler returns, otherwise it
       // opens a save dialog (which cannot run here) and cancels the download.
       try { item.setSavePath(chooseSavePath(item.getFilename())); } catch (e) {}
-      push({ type: "download", phase: "started", download: snapshot() });
+      push({ type: "download", phase: "started", download: downloadSnapshot(item, id, startedAt) });
       item.on("updated", function (e, state) {
-        push({ type: "download", phase: state === "interrupted" ? "interrupted" : "progressing", download: snapshot() });
+        push({ type: "download", phase: state === "interrupted" ? "interrupted" : "progressing", download: downloadSnapshot(item, id, startedAt) });
       });
       item.once("done", function (e, state) {
-        push({ type: "download", phase: String(state), download: snapshot() });
+        downloads.delete(id);
+        downloadStarted.delete(id);
+        push({ type: "download", phase: String(state), download: downloadSnapshot(item, id, startedAt) });
       });
     });
 
+    wireRules(ses);
     return ses;
   }
+
+  // ------------------------------------------------------------------- rules
+
+  function entryForWcId(webContentsId) {
+    var found = null;
+    if (typeof webContentsId !== "number") { return null; }
+    hosts.forEach(function (entry) {
+      if (!found && entry.wc && entry.wc.id === webContentsId) { found = entry; }
+    });
+    return found;
+  }
+
+  function rulesForWc(webContentsId) {
+    var entry = entryForWcId(webContentsId);
+    if (!entry) { return null; }
+    if (entry.overrideRules) { return entry.overrideRules; }
+    var host = hostOf(entry.url);
+    if (!host) { return null; }
+    return siteRules[host] || null;
+  }
+
+  function rulesForEntry(entry) {
+    if (entry.overrideRules) { return entry.overrideRules; }
+    var host = hostOf(entry.url);
+    return host ? siteRules[host] || null : null;
+  }
+
+  function applyDark(entry) {
+    try {
+      if (entry.darkKey) { entry.wc.removeInsertedCSS(entry.darkKey).catch(function () {}); }
+    } catch (e) {}
+    entry.darkKey = null;
+    try {
+      entry.wc.insertCSS(DARK_CSS).then(function (key) { entry.darkKey = key; }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function clearDark(entry) {
+    try {
+      if (entry.darkKey) { entry.wc.removeInsertedCSS(entry.darkKey).catch(function () {}); }
+    } catch (e) {}
+    entry.darkKey = null;
+  }
+
+  function injectAutoplay(entry) {
+    try {
+      entry.wc.executeJavaScript("(" + autoplayScript + ")()", false).catch(function () {});
+    } catch (e) {}
+  }
+
+  function injectAutofill(entry) {
+    var creds = entry.creds;
+    // The script is injected even with no saved login: it also installs the
+    // capture hook, which is the only way a first login can be offered at all.
+    var use = creds && originOf(entry.url) === creds.origin ? creds : null;
+    try {
+      entry.wc.executeJavaScript(
+        "(" + autofillScript + ")(" + JSON.stringify({ username: String((use && use.username) || ""), password: String((use && use.password) || "") }) + ")",
+        false
+      ).catch(function () {});
+    } catch (e) {}
+  }
+
+  function readLoginCapture(entry) {
+    var readScript = "(function () { try { var value = sessionStorage.getItem('__webbatLoginCapture'); if (value) { sessionStorage.removeItem('__webbatLoginCapture'); } return value; } catch (e) { return null; } })()";
+    return entry.wc.executeJavaScript(readScript, false).then(function (raw) {
+      if (typeof raw !== "string" || !raw) { return; }
+      var parsed = null;
+      try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+      if (!parsed || !parsed.password) { return; }
+      push({
+        type: "login-captured",
+        hostId: entry.id,
+        origin: String(parsed.origin || originOf(entry.url)),
+        username: String(parsed.username || ""),
+        password: String(parsed.password)
+      });
+    }).catch(function () {});
+  }
+
+  function afterLoad(entry) {
+    if (entry.dark) { applyDark(entry); }
+    var rules = rulesForEntry(entry);
+    if (rules && rules.blockAutoplay) { injectAutoplay(entry); }
+    // Remembered logins are off unless the user turned them on. The flag is
+    // mutable so the switch takes effect without rebuilding every tab.
+    if (rememberLogins !== true) { return; }
+    readLoginCapture(entry).then(function () { injectAutofill(entry); });
+  }
+
+  // -------------------------------------------------------------------- host
 
   function canGoBack(entry) {
     try {
@@ -286,6 +714,7 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
 
     var id = ++seq;
     var ses = wireSession(options.partition);
+    var rules = options.rules || null;
     var view = new ViewCtor({
       webPreferences: {
         session: ses,
@@ -300,19 +729,41 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
         spellcheck: true,
         backgroundThrottling: false,
         navigateOnDragDrop: false,
+        // Chromium's own PDF viewer and image documents live behind this flag;
+        // without it a PDF link in a tab downloads instead of opening.
+        plugins: true,
+        autoplayPolicy: rules && rules.blockAutoplay ? "document-user-activation-required" : "no-user-gesture-required",
         zoomFactor: Number(options.zoom) || 1,
         devTools: options.devTools === true
       }
     });
     var wc = view.webContents;
-    var entry = { id: id, view: view, wc: wc, win: win, attached: false, zoom: Number(options.zoom) || 1, favicon: null, title: "", url: "" };
+    var entry = {
+      id: id,
+      view: view,
+      wc: wc,
+      win: win,
+      attached: false,
+      zoom: Number(options.zoom) || 1,
+      favicon: null,
+      title: "",
+      url: "",
+      dark: options.dark === true || !!(rules && rules.dark),
+      darkKey: null,
+      readerOn: false,
+      creds: null,
+      overrideRules: null
+    };
     hosts.set(id, entry);
 
     try { view.setBackgroundColor("#ffffff"); } catch (e) {}
 
     wc.setWindowOpenHandler(function (details) {
-      // No popup surface in slice 1: deny the window and let the UI decide.
-      push({ type: "popup-blocked", hostId: id, url: safeUrl(details.url) });
+      // A popup has no window of its own here; the pane opens the URL as a tab
+      // instead, which is what "open in a new tab" means in this browser.
+      var target = safeUrl(details.url);
+      if (target) { push({ type: "popup", hostId: id, url: target }); }
+      else { push({ type: "popup-blocked", hostId: id, url: null }); }
       return { action: "deny" };
     });
     wc.on("will-navigate", function (event, url) {
@@ -323,6 +774,7 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
     });
     wc.on("did-start-loading", function () { push({ type: "loading-start", hostId: id }); });
     wc.on("did-stop-loading", function () { push({ type: "loading-stop", hostId: id }); });
+    wc.on("did-finish-load", function () { afterLoad(entry); });
     wc.on("page-title-updated", function (event, title) {
       entry.title = String(title || "");
       push({ type: "title", hostId: id, title: entry.title });
@@ -353,8 +805,22 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       entry.zoom = zoom;
       push({ type: "zoom", hostId: id, zoom: zoom });
     });
-    wc.on("context-menu", function () {
-      // Right-click menu is handled by the page; nothing to do here yet.
+    wc.on("enter-html-full-screen", function () { push({ type: "fullscreen", hostId: id, on: true }); });
+    wc.on("leave-html-full-screen", function () { push({ type: "fullscreen", hostId: id, on: false }); });
+    wc.on("context-menu", function (event, params) {
+      push({
+        type: "context-menu",
+        hostId: id,
+        target: {
+          linkUrl: String((params && params.linkURL) || ""),
+          mediaUrl: String((params && params.srcURL) || ""),
+          selectionText: String((params && params.selectionText) || ""),
+          pageUrl: String((params && params.pageURL) || entry.url || ""),
+          isEditable: !!(params && params.isEditable),
+          x: Number((params && params.x) || 0),
+          y: Number((params && params.y) || 0)
+        }
+      });
     });
 
     return id;
@@ -382,6 +848,9 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       var entry = withHost(hostId);
       var safe = safeUrl(url);
       if (!entry || !safe) { return false; }
+      // Record the target before the load starts: the sub-resource requests
+      // arrive before did-navigate, and the site rules are resolved from here.
+      entry.url = safe;
       entry.wc.loadURL(safe).catch(function () {});
       return true;
     },
@@ -412,6 +881,12 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       try { ignoreCache ? entry.wc.reloadIgnoringCache() : entry.wc.reload(); } catch (e) {}
     },
 
+    hardReload: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return; }
+      try { entry.wc.reloadIgnoringCache(); } catch (e) {}
+    },
+
     stop: function (hostId) {
       var entry = withHost(hostId);
       if (!entry) { return; }
@@ -435,7 +910,10 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
         return 0;
       }
       var options = { restart: findNext !== true, advance: findNext === true, backward: forward === false };
-      entry.wc.executeJavaScript("(" + findScript + ")(" + JSON.stringify(String(text)) + ", " + JSON.stringify(options) + ")", false)
+      // Wrapped so a page-side exception comes back as data instead of a
+      // generic "script failed to execute" with no reason.
+      var code = "(function () { try { return (" + findScript + ")(" + JSON.stringify(String(text)) + ", " + JSON.stringify(options) + "); } catch (error) { return { matches: 0, active: 0, error: String((error && error.message) || error) }; } })()";
+      entry.wc.executeJavaScript(code, false)
         .then(function (result) {
           push({
             type: "find",
@@ -445,7 +923,7 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
             final: true
           });
         })
-        .catch(function () {
+        .catch(function (error) {
           push({ type: "find", hostId: hostId, matches: 0, active: 0, final: true });
         });
       return 0;
@@ -463,11 +941,103 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
         push({ type: "snapshot", hostId: hostId, token: token, snapshot: null, error: "this tab has no page" });
         return;
       }
-      entry.wc.executeJavaScript(snapshotScript, false).then(function (result) {
+      entry.wc.executeJavaScript("(" + snapshotScript + ")()", false).then(function (result) {
         push({ type: "snapshot", hostId: hostId, token: token, snapshot: result || null, error: null });
       }).catch(function (error) {
         push({ type: "snapshot", hostId: hostId, token: token, snapshot: null, error: String((error && error.message) || error) });
       });
+    },
+
+    source: function (hostId, token) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "source", hostId: hostId, token: token, html: null });
+        return;
+      }
+      entry.wc.executeJavaScript("document.documentElement.outerHTML", false).then(function (html) {
+        push({ type: "source", hostId: hostId, token: token, html: typeof html === "string" ? html : null });
+      }).catch(function () {
+        push({ type: "source", hostId: hostId, token: token, html: null });
+      });
+    },
+
+    capture: function (hostId, token) {
+      var entry = withHost(hostId);
+      if (!entry) {
+        push({ type: "capture", hostId: hostId, token: token, png: null });
+        return;
+      }
+      // capturePage on a hidden view resolves with an empty image, which the
+      // plugin reports as "could not capture" rather than saving a blank file.
+      entry.wc.capturePage().then(function (image) {
+        var png = null;
+        try {
+          if (image && !image.isEmpty()) { png = image.toPNG().toString("base64"); }
+        } catch (e) { png = null; }
+        push({ type: "capture", hostId: hostId, token: token, png: png });
+      }).catch(function () {
+        push({ type: "capture", hostId: hostId, token: token, png: null });
+      });
+    },
+
+    reader: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.wc.executeJavaScript("(" + readerScript + ")()", false).then(function (on) {
+        entry.readerOn = !!on;
+        push({ type: "reader", hostId: hostId, on: !!on });
+      }).catch(function () {
+        push({ type: "reader", hostId: hostId, on: false });
+      });
+      return true;
+    },
+
+    setDark: function (hostId, on) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.dark = !!on;
+      if (on) { applyDark(entry); } else { clearDark(entry); }
+      push({ type: "dark", hostId: hostId, on: !!on });
+      return true;
+    },
+
+    setRules: function (hostId, rules) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.overrideRules = rules || null;
+      if (rules && rules.dark && !entry.dark) {
+        entry.dark = true;
+        applyDark(entry);
+        push({ type: "dark", hostId: hostId, on: true });
+      }
+      if (rules && rules.blockAutoplay) { injectAutoplay(entry); }
+      return true;
+    },
+
+    fillLogin: function (hostId, username, password) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.creds = {
+        origin: originOf(entry.url),
+        username: String(username || ""),
+        password: String(password || "")
+      };
+      injectAutofill(entry);
+      return true;
+    },
+
+    downloadUrl: function (hostId, url) {
+      var entry = withHost(hostId);
+      var safe = safeUrl(url);
+      if (!entry || !safe) { return false; }
+      try { entry.wc.downloadURL(safe); return true; } catch (e) { return false; }
+    },
+
+    exitFullscreen: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      entry.wc.executeJavaScript("(function () { try { if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen(); } } catch (e) {} return true; })()", false).catch(function () {});
+      return true;
     },
 
     setBounds: function (hostId, rect) {
@@ -501,10 +1071,23 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       try { entry.wc.focus(); } catch (e) {}
     },
 
+    openDevTools: function (hostId) {
+      var entry = withHost(hostId);
+      if (!entry) { return false; }
+      try { entry.wc.openDevTools({ mode: "detach" }); return true; } catch (e) { return false; }
+    },
+
     destroy: function (hostId) {
       var entry = withHost(hostId);
       if (!entry) { return; }
       hosts.delete(hostId);
+      pendingPermissions.forEach(function (pending, requestId) {
+        if (pending.hostId === hostId) {
+          pendingPermissions.delete(requestId);
+          clearTimeout(pending.timer);
+          try { pending.callback(false); } catch (e) {}
+        }
+      });
       try { if (entry.attached) { entry.win.contentView.removeChildView(entry.view); } } catch (e) {}
       try { entry.wc.close(); } catch (e) {}
     },
@@ -519,10 +1102,69 @@ export const BRIDGE_SOURCE = String.raw`(function (electron, config, snapshotScr
       try { return String(app.getPath("downloads") || ""); } catch (e) { return ""; }
     },
 
+    pauseDownload: function (id) {
+      var item = downloads.get(id);
+      if (!item) { return false; }
+      try {
+        if (item.getState() !== "progressing" || item.isPaused()) { return false; }
+        item.pause();
+        // A pause does not raise an "updated" event on every Electron build,
+        // so the new state is reported here to keep the panel in step.
+        push({ type: "download", phase: "progressing", download: downloadSnapshot(item, id, downloadStarted.get(id) || Date.now()) });
+        return true;
+      } catch (e) { return false; }
+    },
+
+    resumeDownload: function (id) {
+      var item = downloads.get(id);
+      if (!item) { return false; }
+      try {
+        if (!item.canResume()) { return false; }
+        item.resume();
+        push({ type: "download", phase: "progressing", download: downloadSnapshot(item, id, downloadStarted.get(id) || Date.now()) });
+        return true;
+      } catch (e) { return false; }
+    },
+
+    cancelDownload: function (id) {
+      var item = downloads.get(id);
+      if (!item) { return false; }
+      try { item.cancel(); return true; } catch (e) { return false; }
+    },
+
+    answerPermission: function (requestId, granted) {
+      return settlePermission(Number(requestId), granted === true);
+    },
+
+    setRememberLogins: function (on) {
+      rememberLogins = on === true;
+      return rememberLogins;
+    },
+
+    setPermissionDecisions: function (decisions) {
+      permissionDecisions = decisions && typeof decisions === "object" ? decisions : {};
+      return true;
+    },
+
+    setSiteRules: function (rules) {
+      // The request handlers read this map at request time, so a session that
+      // is already wired picks up the new rules without being rebuilt.
+      siteRules = rules && typeof rules === "object" ? rules : {};
+      return true;
+    },
 
     showItemInFolder: function (path) {
       if (typeof path !== "string" || !path) { return; }
       try { shell.showItemInFolder(path); } catch (e) {}
+    },
+
+    openPath: function (path) {
+      if (typeof path !== "string" || !path) { return false; }
+      try {
+        var result = shell.openPath(path);
+        if (result && typeof result.then === "function") { result.catch(function () {}); }
+        return true;
+      } catch (e) { return false; }
     },
 
     openExternal: function (url) {

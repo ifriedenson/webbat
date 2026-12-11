@@ -1,18 +1,61 @@
 import {
   ItemView,
+  type App,
   type Menu,
   Menu as ObsidianMenu,
+  Modal,
   Notice,
   type WorkspaceLeaf,
   normalizePath,
+  requestUrl,
   setIcon,
 } from "obsidian";
-import type { ClipKind, EngineEvent, PageSnapshot, Rect, TabInfo } from "../types";
+import type {
+  ClipKind,
+  ContextTarget,
+  EngineEvent,
+  PageSnapshot,
+  Rect,
+  SiteRules,
+  TabInfo,
+} from "../types";
 import { MAX_ZOOM, MIN_ZOOM, PLUGIN_NAME, START_URL, VIEW_TYPE_WEBBAT } from "../constants";
-import { normalizeInput, prettyUrl } from "../core/url";
+import { buildSearchUrl, normalizeInput, prettyUrl } from "../core/url";
 import { searchHistory } from "../core/history";
-import { createTabId, closeTab, dropIndex, moveTab, tabLabel } from "../core/tabs";
-import { buildClipNote } from "../core/clip";
+import {
+  createTabId,
+  closeTab,
+  dropIndex,
+  moveTab,
+  orderTabs,
+  rememberClosed,
+  popClosed,
+  sessionUrls,
+  tabLabel,
+  type ClosedTab,
+} from "../core/tabs";
+import {
+  ROOT_FOLDER,
+  addBookmark,
+  foldersOf,
+  groupByFolder,
+  hasBookmark,
+  normalizeFolder,
+  removeBookmark,
+} from "../core/bookmarks";
+import { formatFindCount } from "../core/find";
+import { buildClipNote, dateStamp, htmlToMarkdown, sanitizeFilename } from "../core/clip";
+import { EMPTY_RULES, hostKey } from "../core/siteSettings";
+import {
+  localSuggestions,
+  mergeSuggestions,
+  parseSuggestions,
+  suggestionEndpoint,
+  type Suggestion,
+} from "../core/suggest";
+import { BookmarkModal } from "./bookmarkModal";
+import { HistoryModal } from "./historyModal";
+import { SiteSettingsModal } from "./siteSettingsModal";
 import type { PageHost } from "../engine/engine";
 import type WebBatPlugin from "../main";
 
@@ -26,6 +69,11 @@ interface Tab {
   canGoForward: boolean;
   zoom: number;
   error: string | null;
+  pinned: boolean;
+  private: boolean;
+  /** The user asked for night mode on this page, whatever the global switch says. */
+  dark: boolean;
+  reader: boolean;
 }
 
 interface TabRefs {
@@ -33,12 +81,6 @@ interface TabRefs {
   favicon: HTMLElement;
   title: HTMLElement;
   close: HTMLElement;
-}
-
-interface Suggestion {
-  url: string;
-  title: string;
-  kind: "history" | "bookmark";
 }
 
 export class WebBatView extends ItemView {
@@ -61,6 +103,8 @@ export class WebBatView extends ItemView {
   private viewportEl!: HTMLElement;
   private startEl!: HTMLElement;
   private bannerEl!: HTMLElement;
+  private bookmarksBarEl!: HTMLElement;
+  private bookmarkEl!: HTMLElement;
 
   private unsubscribe: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -68,11 +112,23 @@ export class WebBatView extends ItemView {
   private bodyObserver: MutationObserver | null = null;
   private suggestions: Suggestion[] = [];
   private suggestionIndex = -1;
+  private suggestTimer: number | null = null;
+  private suggestToken = 0;
   private dragFrom = -1;
   private lastBounds = "";
   private restored = false;
   private pendingState: { tabs?: string[]; activeIndex?: number } | null = null;
   private lastRecordedUrl = new Map<string, string>();
+  /** The URL last filled into each tab, so a reload does not fight the user's typing. */
+  private lastFilled = new Map<string, string>();
+  /** Tabs closed by the user, newest first, for "restore closed tab". */
+  private closedTabs: ClosedTab[] = [];
+  private lastFolder = ROOT_FOLDER;
+  /** null means "show it when there is something in it", as a fresh browser does. */
+  private bookmarksBarVisible: boolean | null = null;
+  /** The tab whose page asked for full screen, if any. */
+  private fullscreenTab: string | null = null;
+  private notedFullscreen = false;
 
   constructor(leaf: WorkspaceLeaf, plugin: WebBatPlugin) {
     super(leaf);
@@ -134,6 +190,19 @@ export class WebBatView extends ItemView {
         void this.closeActiveTab();
         return false;
       });
+      this.scope.register(["Mod", "Shift"], "t", () => {
+        void this.restoreClosedTab();
+        return false;
+      });
+      this.scope.register([], "Escape", () => {
+        // A page in full screen takes its own Escape; this only gives the pane
+        // its chrome back when the page never told us it left.
+        if (!this.fullscreenTab) return true;
+        this.fullscreenTab = null;
+        this.queueSync();
+        new Notice(`${PLUGIN_NAME}: left the full-window page view.`);
+        return false;
+      });
     }
     this.restoreTabs();
   }
@@ -161,6 +230,10 @@ export class WebBatView extends ItemView {
       canGoForward: tab.canGoForward,
       zoom: tab.zoom,
       error: tab.error,
+      pinned: tab.pinned,
+      private: tab.private,
+      dark: tab.dark,
+      reader: tab.reader,
     }));
   }
 
@@ -211,6 +284,12 @@ export class WebBatView extends ItemView {
     this.backEl = this.iconButton(this.toolbarEl, "arrow-left", "Back", () => this.back());
     this.forwardEl = this.iconButton(this.toolbarEl, "arrow-right", "Forward", () => this.forward());
     this.reloadEl = this.iconButton(this.toolbarEl, "rotate-cw", "Reload", () => this.reload());
+    this.reloadEl.addEventListener("contextmenu", (event) => {
+      // Right-click reload is "reload without cache", as in every browser.
+      event.preventDefault();
+      this.showReloadMenu(event);
+    });
+    this.iconButton(this.toolbarEl, "home", "Home", () => void this.goHome());
 
     const addressShell = this.toolbarEl.createDiv({ cls: "webbat-address-shell" });
     this.addressEl = addressShell.createEl("input", {
@@ -235,9 +314,14 @@ export class WebBatView extends ItemView {
       window.setTimeout(() => this.hideSuggestions(), 120);
     });
 
+    this.bookmarkEl = this.iconButton(this.toolbarEl, "star", "Bookmark this page", () =>
+      this.toggleBookmark(),
+    );
     this.iconButton(this.toolbarEl, "search", "Find in page", () => this.openFind());
     this.iconButton(this.toolbarEl, "scissors", "Clip this page", (event) => this.showClipMenu(event));
     this.iconButton(this.toolbarEl, "more-horizontal", "More", (event) => this.showMoreMenu(event));
+
+    this.bookmarksBarEl = root.createDiv({ cls: "webbat-bookmarksbar is-hidden" });
 
     this.findBarEl = root.createDiv({ cls: "webbat-findbar is-hidden" });
     const findShell = this.findBarEl.createDiv({ cls: "webbat-find-shell" });
@@ -271,6 +355,7 @@ export class WebBatView extends ItemView {
 
     this.renderTabs();
     this.renderToolbar();
+    this.renderBookmarksBar();
   }
 
   private iconButton(
@@ -359,6 +444,8 @@ export class WebBatView extends ItemView {
       if (tab.id === this.activeId) root.addClass("is-active");
       if (tab.loading) root.addClass("is-loading");
       if (tab.error) root.addClass("has-error");
+      if (tab.pinned) root.addClass("is-pinned");
+      if (tab.private) root.addClass("is-private");
 
       const favicon = root.createDiv({ cls: "webbat-tab-favicon" });
       if (tab.favicon) {
@@ -371,7 +458,27 @@ export class WebBatView extends ItemView {
         favicon.addClass("is-empty");
       }
 
+      if (tab.pinned) {
+        const pin = root.createSpan({ cls: "webbat-tab-pin", attr: { "aria-label": "Pinned tab", title: "Pinned tab" } });
+        setIcon(pin, "pin");
+      }
+      if (tab.private) {
+        const dot = root.createSpan({
+          cls: "webbat-tab-private",
+          attr: { "aria-label": "Private tab", title: "Private tab: nothing is written to history" },
+        });
+        dot.setText("\u25cf");
+      }
+
       const title = root.createSpan({ cls: "webbat-tab-title", text: tabLabel(tab.title, tab.url) });
+      if (tab.dark) {
+        const moon = root.createSpan({ cls: "webbat-tab-flag", attr: { title: "Night mode on for this page", "aria-label": "Night mode on" } });
+        setIcon(moon, "moon");
+      }
+      if (tab.reader) {
+        const book = root.createSpan({ cls: "webbat-tab-flag", attr: { title: "Reader mode on", "aria-label": "Reader mode on" } });
+        setIcon(book, "book-open");
+      }
       const close = root.createEl("button", {
         cls: "webbat-tab-close",
         attr: { "aria-label": "Close tab", title: "Close tab", type: "button" },
@@ -383,6 +490,10 @@ export class WebBatView extends ItemView {
       });
       root.addEventListener("auxclick", (event) => {
         if (event.button === 1) void this.closeTab(tab.id);
+      });
+      root.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        this.showTabMenu(event, tab.id);
       });
       close.addEventListener("click", (event) => {
         event.preventDefault();
@@ -426,6 +537,7 @@ export class WebBatView extends ItemView {
 
     const showStart = !tab || !tab.url || tab.url === START_URL;
     if (this.startEl) this.startEl.toggleClass("is-hidden", !showStart);
+    this.bookmarkEl?.toggleClass("is-active", !!tab && hasBookmark(this.plugin.settings.bookmarks, tab.url));
 
     if (this.plugin.engine?.kind === "iframe") {
       this.showBanner(
@@ -449,18 +561,27 @@ export class WebBatView extends ItemView {
 
   // ------------------------------------------------------------- navigation
 
-  async newTab(url: string = START_URL, activate = true): Promise<Tab | null> {
+  async newTab(
+    url: string = START_URL,
+    activate = true,
+    options: { private?: boolean; pinned?: boolean; dark?: boolean } = {},
+  ): Promise<Tab | null> {
     const engine = this.plugin.engine;
     if (!engine) {
       new Notice(`${PLUGIN_NAME} needs the desktop app: the pane is a Chromium view that Electron provides.`);
       return null;
     }
     const id = createTabId(this.tabs.map((tab) => tab.id));
+    const privateTab = options.private === true;
+    const explicitDark = options.dark === true;
+    const rules = this.plugin.rulesForUrl(url);
     const host = engine.createHost(id, {
-      partition: this.plugin.settings.partition,
-      permissions: [...this.plugin.settings.permissions],
-      zoom: this.plugin.settings.defaultZoom,
-      devTools: this.plugin.settings.devTools,
+      // hostOptions decides the partition (a private tab gets a throwaway one).
+      ...this.plugin.hostOptions(privateTab),
+      // Night mode comes from three places: this page's own switch, the site's
+      // rule, and the global setting. tab.dark keeps only the explicit choice.
+      dark: explicitDark || rules.dark || this.plugin.settings.darkPages,
+      rules,
     });
     if (!host) {
       new Notice(`${PLUGIN_NAME}: the browser engine could not open a tab.`);
@@ -478,8 +599,13 @@ export class WebBatView extends ItemView {
       canGoForward: false,
       zoom: this.plugin.settings.defaultZoom,
       error: null,
+      pinned: options.pinned === true,
+      private: privateTab,
+      dark: explicitDark,
+      reader: false,
     };
     this.tabs.push(tab);
+    if (tab.pinned) this.tabs.splice(0, this.tabs.length, ...orderTabs(this.tabs));
     if (activate || !this.activeId) this.activeId = id;
     this.renderTabs();
     this.renderToolbar();
@@ -492,11 +618,23 @@ export class WebBatView extends ItemView {
   }
 
   async closeTab(id: string): Promise<void> {
+    const closing = this.tabs.find((tab) => tab.id === id);
+    if (!closing) return;
     const result = closeTab(this.tabs, id, this.activeId);
     if (result.closedIndex < 0) return;
+    // A private tab leaves no trace once it is gone, so it is not remembered.
+    if (!closing.private && closing.url && closing.url !== START_URL) {
+      this.closedTabs = rememberClosed(this.closedTabs, {
+        url: closing.url,
+        title: closing.title,
+        pinned: closing.pinned,
+      });
+    }
     const host = this.hosts.get(id);
     host?.destroy();
     this.hosts.delete(id);
+    this.lastFilled.delete(id);
+    this.lastRecordedUrl.delete(id);
     this.tabs.splice(0, this.tabs.length, ...result.tabs);
     this.activeId = result.activeId;
     if (this.tabs.length === 0) {
@@ -536,6 +674,161 @@ export class WebBatView extends ItemView {
     if (this.tabs.length < 2) return;
     const index = this.tabs.findIndex((tab) => tab.id === this.activeId);
     this.activateTabIndex((index - 1 + this.tabs.length) % this.tabs.length);
+  }
+
+  async newPrivateTab(url: string = START_URL): Promise<Tab | null> {
+    const tab = await this.newTab(url, true, { private: true });
+    if (tab) {
+      new Notice(
+        `${PLUGIN_NAME}: private tab. Nothing from it is written to history, and its cookies live in memory until it closes.`,
+      );
+    }
+    return tab;
+  }
+
+  async duplicateActiveTab(): Promise<void> {
+    const tab = this.activeTab();
+    if (!tab) return;
+    const copy = await this.newTab(tab.url, true, {
+      private: tab.private,
+      dark: tab.dark,
+      pinned: tab.pinned,
+    });
+    if (copy) copy.zoom = this.hosts.get(copy.id)?.setZoom(tab.zoom) ?? copy.zoom;
+  }
+
+  pinActiveTab(): void {
+    const tab = this.activeTab();
+    if (!tab) return;
+    tab.pinned = !tab.pinned;
+    this.tabs.splice(0, this.tabs.length, ...orderTabs(this.tabs));
+    this.renderTabs();
+    this.queueSync();
+    new Notice(`${PLUGIN_NAME}: tab ${tab.pinned ? "pinned" : "unpinned"}.`);
+  }
+
+  async restoreClosedTab(): Promise<void> {
+    const { tab, stack } = popClosed(this.closedTabs);
+    this.closedTabs = stack;
+    if (!tab) {
+      new Notice(`${PLUGIN_NAME}: there is no closed tab to restore.`);
+      return;
+    }
+    const opened = await this.newTab(tab.url, true, { pinned: tab.pinned });
+    if (opened) new Notice(`${PLUGIN_NAME}: restored ${tabLabel(tab.title, tab.url)}.`);
+  }
+
+  async reopenSession(): Promise<void> {
+    const urls = sessionUrls(
+      this.plugin.settings.session,
+      (url) => url === START_URL || !!normalizeInput(url, { allowFileUrls: true }),
+    );
+    if (urls.length === 0) {
+      new Notice(`${PLUGIN_NAME}: there is no saved session to reopen.`);
+      return;
+    }
+    urls.forEach((url, index) => void this.newTab(url, index === 0));
+    new Notice(`${PLUGIN_NAME}: reopened ${urls.length} tab(s) from the last session.`);
+  }
+
+  hardReload(): void {
+    const tab = this.activeTab();
+    if (!tab) return;
+    if (!tab.url || tab.url === START_URL) {
+      this.reload();
+      return;
+    }
+    this.hosts.get(tab.id)?.hardReload();
+  }
+
+  async goHome(): Promise<void> {
+    const home = (this.plugin.settings.homeUrl ?? "").trim();
+    if (home) {
+      await this.navigate(home);
+      return;
+    }
+    const tab = this.activeTab();
+    if (!tab) {
+      await this.newTab();
+      return;
+    }
+    // The start screen is the pane's own DOM, so hiding the page is enough: the
+    // page gives up its rectangle in syncBounds and the overlay is shown again.
+    tab.url = START_URL;
+    tab.title = "";
+    tab.error = null;
+    tab.canGoBack = false;
+    tab.canGoForward = false;
+    this.renderTabs();
+    this.renderToolbar();
+    this.queueSync();
+  }
+
+  findNext(): void {
+    if (!this.findInputEl.value) {
+      this.openFind();
+      return;
+    }
+    this.runFind(this.findInputEl.value, true, true);
+  }
+
+  findPrevious(): void {
+    if (!this.findInputEl.value) {
+      this.openFind();
+      return;
+    }
+    this.runFind(this.findInputEl.value, false, true);
+  }
+
+  private showTabMenu(event: MouseEvent, id: string): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab) return;
+    const menu = new ObsidianMenu();
+    menu.addItem((item) =>
+      item
+        .setTitle("Duplicate tab")
+        .setIcon("copy")
+        .onClick(async () => {
+          this.activateTab(id);
+          await this.duplicateActiveTab();
+        }),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle(tab.pinned ? "Unpin tab" : "Pin tab")
+        .setIcon("pin")
+        .onClick(() => {
+          tab.pinned = !tab.pinned;
+          this.tabs.splice(0, this.tabs.length, ...orderTabs(this.tabs));
+          this.renderTabs();
+          this.queueSync();
+        }),
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Close tab")
+        .setIcon("x")
+        .onClick(() => void this.closeTab(id)),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  private showReloadMenu(event: MouseEvent): void {
+    const menu = new ObsidianMenu();
+    menu.addItem((item) =>
+      item.setTitle("Reload").setIcon("rotate-cw").onClick(() => this.reload()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Reload without cache")
+        .setIcon("refresh-ccw")
+        .onClick(() => this.hardReload()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Stop loading").setIcon("x").onClick(() => this.stop()),
+    );
+    menu.showAtMouseEvent(event);
   }
 
   private loadInTab(tab: Tab, url: string): void {
@@ -607,37 +900,72 @@ export class WebBatView extends ItemView {
 
   private updateSuggestions(): void {
     const query = this.addressEl.value.trim();
-    const history = searchHistory(this.plugin.settings.history, query, 6);
-    const bookmarks = this.plugin.settings.bookmarks
-      .filter((bookmark) => {
-        if (!query) return true;
-        const needle = query.toLowerCase();
-        return (
-          bookmark.url.toLowerCase().includes(needle) ||
-          (bookmark.title ?? "").toLowerCase().includes(needle)
-        );
-      })
-      .slice(0, 4);
-
-    this.suggestions = [
-      ...bookmarks.map((bookmark) => ({ url: bookmark.url, title: bookmark.title, kind: "bookmark" as const })),
-      ...history.map((entry) => ({ url: entry.url, title: entry.title, kind: "history" as const })),
-    ].slice(0, 8);
+    const local = localSuggestions(
+      query,
+      this.plugin.settings.bookmarks,
+      searchHistory(this.plugin.settings.history, query, 6),
+      8,
+    );
 
     const typed = normalizeInput(query, {
       searchTemplate: this.plugin.settings.searchTemplate,
       allowFileUrls: this.plugin.settings.allowFileUrls,
     });
     if (query && typed) {
-      this.suggestions.unshift({
+      local.unshift({
         url: typed.url,
         title: typed.kind === "search" ? `Search for "${query}"` : typed.url,
-        kind: "history",
+        kind: "search",
       });
     }
 
+    this.suggestions = local.slice(0, 8);
     this.suggestionIndex = -1;
     this.renderSuggestions();
+    this.scheduleRemoteSuggestions(query);
+  }
+
+  /**
+   * Ask the search engine for suggestions, 200 ms after typing stops.
+   * Off unless the user turned it on, and only for an engine whose endpoint is
+   * known: the half-typed words leave the machine, and that is their choice.
+   */
+  private scheduleRemoteSuggestions(query: string): void {
+    if (this.suggestTimer !== null) {
+      window.clearTimeout(this.suggestTimer);
+      this.suggestTimer = null;
+    }
+    if (!this.plugin.settings.searchSuggestions || query.length < 2) return;
+    const endpoint = suggestionEndpoint(this.plugin.settings.searchTemplate);
+    if (!endpoint) return;
+    const token = ++this.suggestToken;
+    this.suggestTimer = window.setTimeout(() => {
+      void this.fetchSuggestions(query, endpoint, token);
+    }, 200);
+  }
+
+  private async fetchSuggestions(query: string, endpoint: string, token: number): Promise<void> {
+    try {
+      const response = await requestUrl({
+        url: `${endpoint}?q=${encodeURIComponent(query)}&type=list`,
+        method: "GET",
+        throw: false,
+      });
+      // A late answer for an older query must not replace what is on screen.
+      if (token !== this.suggestToken) return;
+      if (this.addressEl.value.trim() !== query) return;
+      const phrases = parseSuggestions(response.json);
+      if (phrases.length === 0) return;
+      this.suggestions = mergeSuggestions(
+        this.suggestions,
+        phrases,
+        (phrase) => buildSearchUrl(phrase, this.plugin.settings.searchTemplate),
+        8,
+      );
+      this.renderSuggestions();
+    } catch {
+      // A suggestion request that fails leaves the local rows in place.
+    }
   }
 
   private renderSuggestions(): void {
@@ -846,20 +1174,37 @@ export class WebBatView extends ItemView {
       new Notice(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
-    const existing = this.plugin.settings.bookmarks.findIndex((bookmark) => bookmark.url === tab.url);
-    if (existing >= 0) {
-      this.plugin.settings.bookmarks.splice(existing, 1);
-      new Notice(`${PLUGIN_NAME}: bookmark removed.`);
-    } else {
-      this.plugin.settings.bookmarks.unshift({
-        url: tab.url,
-        title: tab.title || tab.url,
-        addedAt: Date.now(),
-      });
-      new Notice(`${PLUGIN_NAME}: bookmarked.`);
-    }
-    void this.plugin.saveSettings();
-    this.renderStart();
+    const existing = this.plugin.settings.bookmarks.find((bookmark) => bookmark.url === tab.url);
+    new BookmarkModal(this.app, {
+      url: tab.url,
+      title: tab.title || tab.url,
+      folder: existing ? normalizeFolder(existing.folder) : this.lastFolder,
+      folders: foldersOf(this.plugin.settings.bookmarks),
+      bookmarked: !!existing,
+      onSubmit: (result) => {
+        if (result.remove) {
+          this.plugin.settings.bookmarks = removeBookmark(this.plugin.settings.bookmarks, tab.url);
+          new Notice(`${PLUGIN_NAME}: bookmark removed.`);
+        } else {
+          const updated = addBookmark(this.plugin.settings.bookmarks, {
+            url: tab.url,
+            title: result.title,
+            folder: result.folder,
+          });
+          this.plugin.settings.bookmarks = updated.list;
+          this.lastFolder = normalizeFolder(result.folder);
+          new Notice(
+            updated.added
+              ? `${PLUGIN_NAME}: bookmarked to ${this.lastFolder}.`
+              : `${PLUGIN_NAME}: bookmark updated.`,
+          );
+        }
+        void this.plugin.saveSettings();
+        this.renderStart();
+        this.renderBookmarksBar();
+        this.renderToolbar();
+      },
+    }).open();
   }
 
   showBookmarks(event?: MouseEvent): void {
@@ -868,16 +1213,28 @@ export class WebBatView extends ItemView {
     if (bookmarks.length === 0) {
       menu.addItem((item) => item.setTitle("No bookmarks yet").setDisabled(true));
     }
-    for (const bookmark of bookmarks) {
-      menu.addItem((item) =>
-        item
-          .setTitle(bookmark.title || prettyUrl(bookmark.url))
-          .setIcon("star")
-          .onClick(() => void this.navigate(bookmark.url)),
-      );
+    const groups = groupByFolder(bookmarks);
+    for (const group of groups) {
+      if (groups.length > 1) {
+        menu.addItem((item) => item.setTitle(group.name).setIsLabel(true));
+      }
+      for (const bookmark of group.items) {
+        menu.addItem((item) =>
+          item
+            .setTitle(bookmark.title || prettyUrl(bookmark.url))
+            .setIcon("star")
+            .onClick(() => void this.navigate(bookmark.url)),
+        );
+      }
     }
     if (bookmarks.length > 0) {
       menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle("Open all in tabs")
+          .setIcon("external-link")
+          .onClick(() => this.openAllInTabs(bookmarks)),
+      );
       menu.addItem((item) =>
         item
           .setTitle("Remove all bookmarks")
@@ -886,10 +1243,406 @@ export class WebBatView extends ItemView {
             this.plugin.settings.bookmarks = [];
             void this.plugin.saveSettings();
             this.renderStart();
+            this.renderBookmarksBar();
+            this.renderToolbar();
           }),
       );
     }
-    if (event) menu.showAtMouseEvent(event);
+    if (event) {
+      menu.showAtMouseEvent(event);
+    } else {
+      // Called from a command: open under the toolbar, where the star is.
+      const box = this.toolbarEl.getBoundingClientRect();
+      menu.showAtPosition({ x: box.right - 220, y: box.bottom + 4 });
+    }
+  }
+
+  toggleBookmarksBar(): void {
+    const next = !this.bookmarksBarShown();
+    this.bookmarksBarVisible = next;
+    this.renderBookmarksBar();
+    new Notice(`${PLUGIN_NAME}: bookmarks bar ${next ? "shown" : "hidden"}.`);
+  }
+
+  private bookmarksBarShown(): boolean {
+    if (this.bookmarksBarVisible !== null) return this.bookmarksBarVisible;
+    return this.plugin.settings.bookmarks.length > 0;
+  }
+
+  /** The bar: folder chips, plus the root folder's bookmarks as buttons. */
+  private renderBookmarksBar(): void {
+    const bar = this.bookmarksBarEl;
+    if (!bar) return;
+    bar.empty();
+    const show = this.bookmarksBarShown();
+    bar.toggleClass("is-hidden", !show);
+    if (!show) return;
+
+    const bookmarks = this.plugin.settings.bookmarks;
+    if (bookmarks.length === 0) {
+      bar.createSpan({
+        cls: "webbat-bm-empty",
+        text: "No bookmarks yet. The star in the toolbar adds one.",
+      });
+      return;
+    }
+
+    const groups = groupByFolder(bookmarks);
+    const root = groups.find((group) => group.name === ROOT_FOLDER);
+    for (const bookmark of (root?.items ?? []).slice(0, 12)) {
+      const chip = bar.createEl("button", {
+        cls: "webbat-bm-item",
+        attr: { type: "button", title: bookmark.title || bookmark.url },
+      });
+      const icon = chip.createSpan({ cls: "webbat-bm-icon" });
+      setIcon(icon, "star");
+      chip.createSpan({ cls: "webbat-bm-label", text: bookmark.title || prettyUrl(bookmark.url) });
+      chip.addEventListener("click", (event) => {
+        event.preventDefault();
+        void this.navigate(bookmark.url);
+      });
+      chip.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        this.showBookmarkItemMenu(event, bookmark.url);
+      });
+    }
+
+    for (const group of groups.filter((entry) => entry.name !== ROOT_FOLDER)) {
+      const chip = bar.createEl("button", {
+        cls: "webbat-bm-folder",
+        attr: { type: "button", title: `${group.items.length} bookmark(s) in ${group.name}` },
+      });
+      const icon = chip.createSpan({ cls: "webbat-bm-icon" });
+      setIcon(icon, "folder");
+      chip.createSpan({ cls: "webbat-bm-label", text: group.name });
+      chip.addEventListener("click", (event) => {
+        event.preventDefault();
+        this.showFolderMenu(group.name, event);
+      });
+    }
+  }
+
+  private showFolderMenu(folder: string, event: MouseEvent): void {
+    const menu = new ObsidianMenu();
+    const items = this.plugin.settings.bookmarks.filter(
+      (bookmark) => normalizeFolder(bookmark.folder) === folder,
+    );
+    menu.addItem((item) => item.setTitle(folder).setIsLabel(true));
+    if (items.length === 0) {
+      menu.addItem((item) => item.setTitle("This folder is empty").setDisabled(true));
+    }
+    for (const bookmark of items) {
+      menu.addItem((item) =>
+        item
+          .setTitle(bookmark.title || prettyUrl(bookmark.url))
+          .setIcon("star")
+          .onClick(() => void this.navigate(bookmark.url)),
+      );
+    }
+    if (items.length > 1) {
+      menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle("Open all in tabs")
+          .setIcon("external-link")
+          .onClick(() => this.openAllInTabs(items)),
+      );
+    }
+    menu.showAtMouseEvent(event);
+  }
+
+  private showBookmarkItemMenu(event: MouseEvent, url: string): void {
+    const bookmark = this.plugin.settings.bookmarks.find((entry) => entry.url === url);
+    if (!bookmark) return;
+    const menu = new ObsidianMenu();
+    menu.addItem((item) => item.setTitle("Open").setIcon("external-link").onClick(() => void this.navigate(url)));
+    menu.addItem((item) =>
+      item.setTitle("Open in private tab").setIcon("eye-off").onClick(() => void this.newPrivateTab(url)),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Copy link").setIcon("copy").onClick(() => void this.copyText(url)),
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Remove bookmark")
+        .setIcon("trash")
+        .onClick(() => {
+          this.plugin.settings.bookmarks = removeBookmark(this.plugin.settings.bookmarks, url);
+          void this.plugin.saveSettings();
+          this.renderStart();
+          this.renderBookmarksBar();
+          this.renderToolbar();
+        }),
+    );
+    menu.showAtMouseEvent(event);
+  }
+
+  private openAllInTabs(bookmarks: Array<{ url: string }>): void {
+    bookmarks.forEach((bookmark, index) => {
+      void this.newTab(bookmark.url, index === 0);
+    });
+  }
+
+  // ------------------------------------------------------ reading and a note
+
+  showHistory(): void {
+    new HistoryModal(this.app, this.plugin).open();
+  }
+
+  showSiteSettings(): void {
+    const tab = this.activeTab();
+    if (!tab || !tab.url || tab.url === START_URL) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    const host = hostKey(tab.url);
+    if (!host) {
+      new Notice(`${PLUGIN_NAME}: this page has no site to configure.`);
+      return;
+    }
+    new SiteSettingsModal(this.app, {
+      host,
+      rules: this.plugin.rulesForUrl(tab.url),
+      onSave: (rules: SiteRules) => {
+        this.plugin.setSiteRules(host, rules);
+        this.applyRulesToTabs();
+      },
+      onForget: () => {
+        this.plugin.setSiteRules(host, { ...EMPTY_RULES });
+        this.applyRulesToTabs();
+      },
+    }).open();
+  }
+
+  toggleDark(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) return;
+    tab.dark = !tab.dark;
+    host.setDark(tab.dark || this.plugin.settings.darkPages || this.plugin.rulesForUrl(tab.url).dark);
+    this.renderTabs();
+    new Notice(`${PLUGIN_NAME}: night mode ${tab.dark ? "on" : "off"} for this page.`);
+  }
+
+  toggleReader(): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open an article first.`);
+      return;
+    }
+    host.reader();
+  }
+
+  /** Push the site's rules and the current night-mode state to every page. */
+  applyRulesToTabs(): void {
+    for (const tab of this.tabs) {
+      const host = this.hosts.get(tab.id);
+      if (!host) continue;
+      const rules = this.plugin.rulesForUrl(tab.url);
+      host.setRules(rules);
+      host.setDark(tab.dark || this.plugin.settings.darkPages || rules.dark);
+    }
+  }
+
+  async capturePage(): Promise<string | null> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return null;
+    }
+    const png = await host.capture();
+    if (!png) {
+      new Notice(`${PLUGIN_NAME}: this engine could not capture the page.`);
+      return null;
+    }
+    const folder = this.plugin.settings.captureFolder;
+    await this.ensureFolder(folder);
+    const label = sanitizeFilename(hostKey(tab.url) || "page");
+    const stamp = dateStamp(new Date());
+    const base = normalizePath(folder ? `${folder}/${stamp} ${label}` : `${stamp} ${label}`);
+    // Captures are images, not notes, so the clip helper's .md counter does not
+    // apply here: number the file before its extension instead.
+    let path = `${base}.png`;
+    for (let index = 2; this.app.vault.getAbstractFileByPath(path); index++) {
+      path = `${base} ${index}.png`;
+    }
+    const file = await this.app.vault.createBinary(path, base64Bytes(png));
+    new Notice(`${PLUGIN_NAME}: screenshot saved to ${file.path}`);
+    return file.path;
+  }
+
+  async copyPageMarkdown(): Promise<void> {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) {
+      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      return;
+    }
+    const snapshot = await host.snapshot();
+    if (!snapshot || !snapshot.html) {
+      new Notice(`${PLUGIN_NAME}: this page could not be read as Markdown.`);
+      return;
+    }
+    const markdown = `${htmlToMarkdown(snapshot.html).trim()}\n`;
+    await navigator.clipboard.writeText(markdown);
+    new Notice(`${PLUGIN_NAME}: ${markdown.length.toLocaleString()} characters of Markdown copied.`);
+  }
+
+  // ---------------------------------------------------------- page menu
+
+  private showPageMenu(target: ContextTarget): void {
+    const tab = this.activeTab();
+    const host = tab ? this.hosts.get(tab.id) : null;
+    if (!tab || !host) return;
+    const menu = new ObsidianMenu();
+    let any = false;
+
+    if (target.linkUrl) {
+      any = true;
+      menu.addItem((item) =>
+        item
+          .setTitle("Open link in new tab")
+          .setIcon("external-link")
+          .onClick(() => void this.newTab(target.linkUrl, true)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Open link in private tab")
+          .setIcon("eye-off")
+          .onClick(() => void this.newPrivateTab(target.linkUrl)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Copy link")
+          .setIcon("copy")
+          .onClick(() => void this.copyText(target.linkUrl)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Save link")
+          .setIcon("download")
+          .onClick(() => host.downloadUrl(target.linkUrl)),
+      );
+      menu.addSeparator();
+    }
+
+    if (target.mediaUrl) {
+      any = true;
+      menu.addItem((item) =>
+        item
+          .setTitle("Open image in new tab")
+          .setIcon("image")
+          .onClick(() => void this.newTab(target.mediaUrl, true)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Copy image address")
+          .setIcon("copy")
+          .onClick(() => void this.copyText(target.mediaUrl)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Save image")
+          .setIcon("download")
+          .onClick(() => host.downloadUrl(target.mediaUrl)),
+      );
+      menu.addSeparator();
+    }
+
+    if (target.selectionText) {
+      any = true;
+      menu.addItem((item) =>
+        item
+          .setTitle("Copy selection")
+          .setIcon("copy")
+          .onClick(() => void this.copyText(target.selectionText)),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle(`Search the web for "${trimForMenu(target.selectionText)}"`)
+          .setIcon("search")
+          .onClick(() =>
+            void this.navigate(buildSearchUrl(target.selectionText, this.plugin.settings.searchTemplate)),
+          ),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Clip selection to note")
+          .setIcon("scissors")
+          .onClick(() => void this.clip("selection", true)),
+      );
+      menu.addSeparator();
+    }
+
+    if (!any) {
+      menu.addItem((item) =>
+        item.setTitle("Back").setIcon("arrow-left").setDisabled(!tab.canGoBack).onClick(() => this.back()),
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("Forward")
+          .setIcon("arrow-right")
+          .setDisabled(!tab.canGoForward)
+          .onClick(() => this.forward()),
+      );
+      menu.addItem((item) => item.setTitle("Reload").setIcon("rotate-cw").onClick(() => this.reload()));
+      menu.addSeparator();
+    }
+
+    menu.addItem((item) =>
+      item.setTitle("View page source").setIcon("code").onClick(async () => {
+        const source = await host.source();
+        if (!source) {
+          new Notice(`${PLUGIN_NAME}: this engine could not read the page source.`);
+          return;
+        }
+        new SourceModal(this.app, tab.url, source).open();
+      }),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Save page as Markdown note")
+        .setIcon("file-text")
+        .onClick(() => void this.clip("page", true)),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Night mode for this page")
+        .setIcon("moon")
+        .setChecked(tab.dark)
+        .onClick(() => this.toggleDark()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Site settings for this host").setIcon("settings").onClick(() => this.showSiteSettings()),
+    );
+    if (this.plugin.settings.devTools) {
+      menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle("Inspect")
+          .setIcon("terminal")
+          .onClick(() => {
+            const tab = this.activeTab();
+            if (tab && this.plugin.openDevTools(tab.id)) return;
+            new Notice(
+              `${PLUGIN_NAME}: DevTools could not open here. Click the page, then press Ctrl+Shift+I (Cmd+Alt+I on macOS).`,
+            );
+          }),
+      );
+    }
+
+    // The engine reports page coordinates; the menu needs window coordinates.
+    const box = this.viewportEl.getBoundingClientRect();
+    menu.showAtPosition({ x: box.left + target.x, y: box.top + target.y });
+  }
+
+  private async copyText(text: string): Promise<void> {
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    new Notice(`${PLUGIN_NAME}: copied.`);
   }
 
   showDownloads(): void {
@@ -910,7 +1663,58 @@ export class WebBatView extends ItemView {
     menu.addItem((item) =>
       item.setTitle("Bookmarks").setIcon("bookmark").onClick(() => this.showBookmarks()),
     );
+    menu.addItem((item) =>
+      item
+        .setTitle("Show or hide the bookmarks bar")
+        .setIcon("panel-top")
+        .onClick(() => this.toggleBookmarksBar()),
+    );
+    menu.addItem((item) => item.setTitle("History").setIcon("history").onClick(() => this.showHistory()));
     menu.addItem((item) => item.setTitle("Downloads").setIcon("download").onClick(() => this.showDownloads()));
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Night mode for this page")
+        .setIcon("moon")
+        .setChecked(!!this.activeTab()?.dark)
+        .onClick(() => this.toggleDark()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Reader mode")
+        .setIcon("book-open")
+        .setChecked(!!this.activeTab()?.reader)
+        .onClick(() => this.toggleReader()),
+    );
+    menu.addItem((item) =>
+      item.setTitle("Site settings for this host").setIcon("settings").onClick(() => this.showSiteSettings()),
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item.setTitle("Capture this page").setIcon("camera").onClick(() => void this.capturePage()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Copy page text as Markdown")
+        .setIcon("clipboard")
+        .onClick(() => void this.copyPageMarkdown()),
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item.setTitle("New private tab").setIcon("eye-off").onClick(() => void this.newPrivateTab()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Restore closed tab")
+        .setIcon("history")
+        .onClick(() => void this.restoreClosedTab()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Reopen last session")
+        .setIcon("rotate-ccw")
+        .onClick(() => void this.reopenSession()),
+    );
     menu.addSeparator();
     menu.addItem((item) =>
       item
@@ -928,11 +1732,14 @@ export class WebBatView extends ItemView {
     );
     if (this.plugin.settings.devTools) {
       menu.addItem((item) =>
-        item.setTitle("Open DevTools for this tab").setIcon("terminal").onClick(() => {
-          const tab = this.activeTab();
-          if (!tab) return;
-          this.plugin.openDevTools(tab.id);
-        }),
+        item
+          .setTitle("Open DevTools for this tab")
+          .setIcon("terminal")
+          .onClick(() =>
+            new Notice(
+              `${PLUGIN_NAME}: DevTools open inside the page with Ctrl+Shift+I when the setting is on.`,
+            ),
+          ),
       );
     }
     menu.addSeparator();
@@ -958,7 +1765,16 @@ export class WebBatView extends ItemView {
   // ----------------------------------------------------------------- events
 
   private handleEvent(event: EngineEvent): void {
-    if (event.type === "download" || event.type === "permission" || event.type === "download-dir") return;
+    if (
+      event.type === "download" ||
+      event.type === "permission" ||
+      event.type === "download-dir" ||
+      // The plugin answers permission questions and offers to save logins.
+      event.type === "permission-ask" ||
+      event.type === "login-captured"
+    ) {
+      return;
+    }
     const tab = this.tabs.find((item) => item.id === event.hostId);
     if (!tab) return;
 
@@ -969,6 +1785,7 @@ export class WebBatView extends ItemView {
       case "loading-stop":
         tab.loading = false;
         this.recordHistory(tab);
+        this.fillSavedLogin(tab);
         break;
       case "navigated":
         tab.url = event.url === "about:blank" ? START_URL : event.url;
@@ -976,6 +1793,7 @@ export class WebBatView extends ItemView {
         tab.canGoForward = event.canGoForward;
         tab.error = null;
         tab.loading = true;
+        tab.reader = false;
         this.recordHistory(tab);
         break;
       case "title":
@@ -985,9 +1803,7 @@ export class WebBatView extends ItemView {
         tab.favicon = event.dataUrl;
         break;
       case "find":
-        this.findCountEl.setText(
-          event.matches > 0 ? `${event.active}/${event.matches}` : "0 results",
-        );
+        this.findCountEl.setText(formatFindCount(event.matches, event.active));
         return;
       case "failed":
         tab.loading = false;
@@ -999,9 +1815,15 @@ export class WebBatView extends ItemView {
       case "blocked":
         new Notice(`${PLUGIN_NAME}: blocked a navigation. ${event.reason}`);
         break;
+      case "popup":
+        // window.open and target=_blank become a real tab of this pane.
+        void this.newTab(event.url, true);
+        return;
       case "popup-blocked":
-        new Notice(`${PLUGIN_NAME}: blocked a popup. Popups are not supported in this version.`);
-        break;
+        new Notice(
+          `${PLUGIN_NAME}: blocked a popup${event.url ? ` (${prettyUrl(event.url)})` : ""}. Only http and https pages open in a tab.`,
+        );
+        return;
       case "crashed":
         tab.loading = false;
         tab.error = `${PLUGIN_NAME}: this tab's page crashed (${event.reason}). Reload to try again.`;
@@ -1009,6 +1831,22 @@ export class WebBatView extends ItemView {
       case "zoom":
         tab.zoom = event.zoom;
         break;
+      case "fullscreen":
+        this.setPageFullscreen(event.on ? tab.id : null);
+        return;
+      case "dark":
+        tab.dark = event.on;
+        this.renderTabs();
+        return;
+      case "reader":
+        tab.reader = event.on;
+        this.renderTabs();
+        new Notice(`${PLUGIN_NAME}: reader mode ${event.on ? "on" : "off"}.`);
+        return;
+      case "context-menu":
+        this.activateTab(tab.id);
+        this.showPageMenu(event.target);
+        return;
       default:
         return;
     }
@@ -1028,7 +1866,34 @@ export class WebBatView extends ItemView {
     this.queueSync();
   }
 
+  /** The page asked for full screen; give it the whole Obsidian window. */
+  private setPageFullscreen(hostId: string | null): void {
+    this.fullscreenTab = hostId;
+    if (hostId && !this.notedFullscreen) {
+      this.notedFullscreen = true;
+      new Notice(
+        `${PLUGIN_NAME}: the page is full screen inside the Obsidian window. Press Esc in the page to leave it.`,
+        8000,
+      );
+    }
+    this.queueSync();
+  }
+
+  /** Put a remembered login into the page's form, once per page load. */
+  private fillSavedLogin(tab: Tab): void {
+    if (tab.private) return;
+    const login = this.plugin.loginFor(tab.url);
+    const host = this.hosts.get(tab.id);
+    if (!login || !host) return;
+    const key = `${tab.id}:${tab.url}`;
+    if (this.lastFilled.get(tab.id) === key) return;
+    this.lastFilled.set(tab.id, key);
+    host.fillLogin(login.username, login.password);
+  }
+
   private recordHistory(tab: Tab): void {
+    // A private tab leaves no trace: no history row, and no last-visited page.
+    if (tab.private) return;
     const url = tab.url;
     if (!url || url === START_URL) return;
     const previous = this.lastRecordedUrl.get(tab.id);
@@ -1082,10 +1947,13 @@ export class WebBatView extends ItemView {
       this.contentEl.offsetParent !== null;
     const tab = this.activeTab();
     const showPage = !!tab && !!tab.url && tab.url !== START_URL && !tab.error;
-    const target: Rect | null =
-      visible && showPage && tab
-        ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
-        : null;
+    const fullscreen = !!tab && this.fullscreenTab === tab.id && showPage && !this.isObscured();
+    // A page in full screen takes the whole window, not the screen: Obsidian
+    // owns the window, and the plugin cannot leave it from the renderer.
+    const pageRect: Rect = fullscreen
+      ? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
+      : { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+    const target: Rect | null = tab && showPage && (fullscreen || visible) ? pageRect : null;
 
     for (const [id, host] of this.hosts) {
       const isActive = !!tab && id === tab.id;
@@ -1110,15 +1978,21 @@ export class WebBatView extends ItemView {
 
   /** Called when settings that change the engine are saved. */
   recreateHosts(): void {
-    const urls = this.tabs.map((tab) => tab.url);
+    const snapshot = this.tabs.map((tab) => ({
+      url: tab.url,
+      pinned: tab.pinned,
+      private: tab.private,
+      dark: tab.dark,
+    }));
     const activeIndex = Math.max(0, this.tabs.findIndex((tab) => tab.id === this.activeId));
     this.destroyHosts();
     this.tabs.splice(0, this.tabs.length);
     this.tabRefs.clear();
     this.activeId = null;
+    this.fullscreenTab = null;
     this.restored = true;
-    urls.forEach((url, index) => {
-      void this.newTab(url, index === activeIndex);
+    snapshot.forEach((tab, index) => {
+      void this.newTab(tab.url, index === activeIndex, tab);
     });
   }
 
@@ -1152,5 +2026,49 @@ export class WebBatView extends ItemView {
       if (clientX < box.left + box.width / 2) return index;
     }
     return tabs.length;
+  }
+}
+
+/** Keep a menu title short enough to read. */
+function trimForMenu(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 32 ? `${flat.slice(0, 32)}\u2026` : flat;
+}
+
+/** Base64 PNG from the engine into the bytes the vault writes. */
+function base64Bytes(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer as ArrayBuffer;
+}
+
+/**
+ * The page's HTML, shown as text. A real view-source tab would need a second
+ * privileged webContents; this keeps the source in the pane you already have.
+ */
+class SourceModal extends Modal {
+  private readonly url: string;
+  private readonly source: string;
+
+  constructor(app: App, url: string, source: string) {
+    super(app);
+    this.url = url;
+    this.source = source;
+  }
+
+  override onOpen(): void {
+    this.modalEl.addClass("webbat-source-modal");
+    this.titleEl.setText(`Source: ${prettyUrl(this.url)}`);
+    this.contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: `${this.source.length.toLocaleString()} characters of HTML, as the page holds it now.`,
+    });
+    const pre = this.contentEl.createEl("pre", { cls: "webbat-source" });
+    pre.createEl("code", { text: this.source });
+  }
+
+  override onClose(): void {
+    this.contentEl.empty();
   }
 }

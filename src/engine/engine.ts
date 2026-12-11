@@ -6,6 +6,7 @@ import type {
   EngineKind,
   PageSnapshot,
   Rect,
+  SiteRules,
 } from "../types";
 
 export interface HostOptions {
@@ -13,6 +14,12 @@ export interface HostOptions {
   permissions: string[];
   zoom: number;
   devTools: boolean;
+  /** A private tab uses a partition that keeps nothing on disk. */
+  private: boolean;
+  /** Forced dark styling for this page. */
+  dark: boolean;
+  /** Per-site rules for the page's host, already resolved by the plugin. */
+  rules: SiteRules;
 }
 
 export interface PageHost {
@@ -21,6 +28,8 @@ export interface PageHost {
   back(): void;
   forward(): void;
   reload(ignoreCache?: boolean): void;
+  /** Reload without the cache, as if the page had never been seen. */
+  hardReload(): void;
   stop(): void;
   setZoom(zoom: number): number;
   getZoom(): number;
@@ -28,6 +37,19 @@ export interface PageHost {
   stopFind(): void;
   /** Read the page for clipping. Resolves null when the engine cannot read it. */
   snapshot(): Promise<PageSnapshot | null>;
+  /** The page's HTML source, for the "view source" action. */
+  source(): Promise<string | null>;
+  /** A PNG of the visible page, base64 encoded, or null. */
+  capture(): Promise<string | null>;
+  /** Turn reader mode on or off. The engine reports the result with a "reader" event. */
+  reader(): void;
+  setDark(on: boolean): void;
+  /** Put a remembered login into the page's form, if it has one. */
+  fillLogin(username: string, password: string): void;
+  /** Ask the browser to download a URL (a link or an image). */
+  downloadUrl(url: string): void;
+  setRules(rules: SiteRules): void;
+  setFullscreenHint?(on: boolean): void;
   faviconDataUrl(): string | null;
   setBounds(rect: Rect | null): void;
   /** Only the frame engine needs a DOM container; the Chromium engine ignores this. */
@@ -45,7 +67,18 @@ export interface BrowserEngine {
   createHost(id: string, options: HostOptions): PageHost | null;
   on(listener: (event: EngineEvent) => void): () => void;
   showItemInFolder(path: string): void;
+  /** Open a finished download with the system's default application. */
+  openPath(path: string): void;
   openExternal(url: string): void;
+  pauseDownload(id: number): boolean;
+  resumeDownload(id: number): boolean;
+  cancelDownload(id: number): boolean;
+  /** Answer a permission question the engine asked. */
+  answerPermission(requestId: number, granted: boolean): void;
+  /** Push the per-host rules to the shared session. */
+  setSiteRules(rules: Record<string, SiteRules>): void;
+  /** Turn remembered logins on or off for new page loads. */
+  setRememberLogins(on: boolean): void;
   dispose(): void;
 }
 

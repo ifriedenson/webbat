@@ -86,7 +86,9 @@ export function describeDownload(download: {
   state: string;
   receivedBytes: number;
   totalBytes: number;
+  paused?: boolean;
 }): string {
+  if (download.paused === true) return `Paused at ${formatBytes(download.receivedBytes)}`;
   switch (download.state) {
     case "completed":
       return formatBytes(download.receivedBytes || download.totalBytes);

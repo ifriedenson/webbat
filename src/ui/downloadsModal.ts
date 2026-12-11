@@ -1,5 +1,6 @@
 import { App, Modal, Notice, Setting, setIcon } from "obsidian";
-import { describeDownload, formatBytes } from "../core/downloadName";
+import { describeDownload, downloadProgress, formatBytes } from "../core/downloadName";
+import { canCancel, canOpen, canPause, canResume, downloadTotals } from "../core/downloads";
 import type { DownloadRecord } from "../types";
 import type WebBatPlugin from "../main";
 import { PLUGIN_NAME } from "../constants";
@@ -28,6 +29,8 @@ export class DownloadsModal extends Modal {
 
   private render(): void {
     const { contentEl } = this;
+    const focusedId = document.activeElement?.closest<HTMLElement>("[data-download-id]");
+    const keepFocus = focusedId?.getAttribute("data-download-id") ?? null;
     contentEl.empty();
     contentEl.createEl("h2", { text: `${PLUGIN_NAME} downloads` });
 
@@ -45,15 +48,70 @@ export class DownloadsModal extends Modal {
       return;
     }
 
+    const engine = this.plugin.engine;
     for (const download of downloads) {
-      const row = new Setting(contentEl).setName(download.filename || "download").setDesc(
-        `${describeDownload(download)} — ${download.state}`,
-      );
-      if (download.state === "progressing" && download.totalBytes > 0) {
-        const progress = row.nameEl.createEl("progress");
-        progress.max = 100;
-        progress.value = Math.round((download.receivedBytes / download.totalBytes) * 100);
-        row.nameEl.appendChild(progress);
+      const row = new Setting(contentEl)
+        .setName(download.filename || "download")
+        .setDesc(`${describeDownload(download)} — ${download.state}`);
+      row.settingEl.setAttr("data-download-id", String(download.id));
+
+      if (download.state === "progressing") {
+        const bar = row.nameEl.createEl("progress", { cls: "webbat-download-progress" });
+        bar.max = 100;
+        bar.value = Math.round(downloadProgress(download.receivedBytes, download.totalBytes) * 100);
+      }
+
+      if (canOpen(download)) {
+        row.addButton((button) =>
+          button
+            .setIcon("file")
+            .setTooltip("Open the file")
+            .onClick(() => {
+              if (!engine) return;
+              engine.openPath(download.savePath);
+            }),
+        );
+      }
+      if (canPause(download)) {
+        row.addButton((button) =>
+          button
+            .setIcon("pause")
+            .setTooltip("Pause")
+            .onClick(() => {
+              const ok = engine?.pauseDownload(download.id) ?? false;
+              new Notice(
+                ok
+                  ? `${PLUGIN_NAME}: paused ${download.filename}.`
+                  : `${PLUGIN_NAME}: Chromium would not pause ${download.filename}.`,
+              );
+            }),
+        );
+      }
+      if (canResume(download)) {
+        row.addButton((button) =>
+          button
+            .setIcon("play")
+            .setTooltip("Resume")
+            .onClick(() => {
+              const ok = engine?.resumeDownload(download.id) ?? false;
+              new Notice(
+                ok
+                  ? `${PLUGIN_NAME}: resuming ${download.filename}.`
+                  : `${PLUGIN_NAME}: this download cannot be resumed.`,
+              );
+            }),
+        );
+      }
+      if (canCancel(download)) {
+        row.addButton((button) =>
+          button
+            .setIcon("x")
+            .setTooltip("Cancel")
+            .onClick(() => {
+              const ok = engine?.cancelDownload(download.id) ?? false;
+              if (!ok) new Notice(`${PLUGIN_NAME}: this download has already stopped.`);
+            }),
+        );
       }
       row.addButton((button) =>
         button
@@ -64,7 +122,7 @@ export class DownloadsModal extends Modal {
               new Notice(`${PLUGIN_NAME}: this download has no saved file yet.`);
               return;
             }
-            this.plugin.engine?.showItemInFolder(download.savePath);
+            engine?.showItemInFolder(download.savePath);
           }),
       );
       row.addButton((button) =>
@@ -78,11 +136,19 @@ export class DownloadsModal extends Modal {
       );
     }
 
-    const totals = downloads.reduce((sum, item) => sum + (item.receivedBytes || 0), 0);
+    if (keepFocus) {
+      contentEl
+        .querySelector<HTMLElement>(`[data-download-id="${keepFocus}"] button`)
+        ?.focus();
+    }
+
+    const totals = downloadTotals(downloads);
     const footer = contentEl.createDiv({ cls: "webbat-downloads-footer" });
     const icon = footer.createSpan();
     setIcon(icon, "hard-drive");
-    footer.createSpan({ text: ` ${downloads.length} downloads, ${formatBytes(totals)} received` });
+    footer.createSpan({
+      text: ` ${totals.count} downloads, ${formatBytes(totals.received)} received${totals.active > 0 ? `, ${totals.active} unfinished` : ""}`,
+    });
 
     new Setting(contentEl).addButton((button) =>
       button.setButtonText("Clear list").onClick(() => {

@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.0
+
+The features Firefox has that WebBat did not. The full comparison is in
+[docs/firefox-parity.md](docs/firefox-parity.md).
+
+### Added
+
+- Tabs: pin to the front of the strip, duplicate, restore closed (the last 10) and
+  **reopen last session**.
+- Home button, hard reload without the cache, searchable history panel, bookmark folders and a
+  bookmarks bar.
+- Search-engine suggestions in the address bar, off by default and DuckDuckGo only, because it
+  sends the half-typed query to the engine.
+- Page full screen (the page fills the Obsidian window) and reader mode, an article extraction over
+  the page's own DOM.
+- Find next and find previous commands, wrapping at either end.
+- Downloads: pause, resume, cancel, open, and show in folder. Resume is offered only when Chromium
+  says the transfer can resume.
+- `window.open` and `target="_blank"` now open a new tab instead of being reported as blocked.
+- Private tabs on a throwaway partition: no history row, and no cookies left after the tab closes.
+- Permission prompts for camera, microphone, location, notifications and the clipboard, with the
+  answer remembered per site and listed in settings.
+- Per-site settings: block images, scripts, cookies and autoplay, and forced dark. Reachable from
+  the page menu and from a command.
+- Right-click menu for the page and for links: open in a new tab or a private tab, copy or save the
+  link, copy an image address, save the image, search the selection, view source, inspect, and the
+  site's settings.
+- Night mode for one page or for every page. It is a colour filter, not a site theme.
+- Remembered logins with fill-in, off by default and stored as plain text in the vault's plugin
+  data file. No address or credit-card autofill.
+- Capture the page as a PNG into the vault, and copy the page text as Markdown to the clipboard.
+- PDFs and images open inside the tab, through Chromium's own viewers.
+- Unit tests for bookmarks, find, downloads and site settings, alongside the existing history
+  tests.
+
+### Changed
+
+- The release now carries four files: `main.js`, `manifest.json`, `styles.css` and `SHA256SUMS`.
+- The verification run covers a 1280-wide window and a 390-wide window with Obsidian's mobile flags
+  set, so the mobile case is shown rather than described.
+
+### Limits
+
+- Night mode inverts colours; it is not a dark theme written by the site.
+- Reader mode is an extraction, not Firefox's Readability.
+- Logins are plain text in the vault. Turn the feature on only for a vault you would keep a
+  password note in.
+- Still missing: tab groups, tab search, separate popup and private windows, add-ons, Firefox Sync,
+  proxy and DNS-over-HTTPS settings, and mobile.
+
 ## 0.2.1
 
 Fixes from the Obsidian plugin scan. No new features; the version number changes so the plugin is

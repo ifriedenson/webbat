@@ -1,0 +1,138 @@
+# WebBat and Firefox: what matches, what does not
+
+This page compares the things a person can do in Firefox with the things a person can do in WebBat
+0.3.0. It is a feature comparison, not an engine comparison.
+
+## The runtime decides a lot of this
+
+WebBat runs a Chromium `WebContentsView` that it obtains from Obsidian's own Electron process
+through `@electron/remote`. The page is a top-level browsing context with its own session, drawn over
+the pane.
+
+That gives WebBat a real browser engine, and it also sets the limits:
+
+- **There is one engine.** Electron is Chromium plus Node. Gecko cannot be embedded in it. A
+  Firefox-based pane would be a separate process talking to Obsidian over a socket, with its own
+  window management and input handling: a different product, not a plugin.
+- **WebBat is a plugin in someone else's window.** It cannot add a browser window of its own, take
+  over the title bar, or show a native dialog of its choosing. Anything drawn with HTML is behind the
+  native page unless the pane steps aside, which it does while a menu or a modal is open.
+- **Some Chromium features live in the browser, not in the page.** Proxy policy, DNS-over-HTTPS,
+  Total Cookie Protection and extension APIs are decisions of the host application. A plugin
+  renderer can ask the page's session for a few things and nothing more.
+- **Obsidian mobile has no Electron.** The plugin is desktop-only and says so.
+
+## The table
+
+| Feature | WebBat 0.3.0 | Plan |
+| --- | --- | --- |
+| **Tabs** | | |
+| Open a tab | Yes | Added in 0.3.0 |
+| Close a tab | Yes | Added in 0.3.0 |
+| Reorder tabs by dragging | Yes | Added in 0.3.0 |
+| Restore a closed tab | Yes, the last 10 | Added in 0.3.0 |
+| Pin a tab to the front of the strip | Yes | Added in 0.3.0 |
+| Duplicate a tab | Yes | Added in 0.3.0 |
+| Reopen the last session | Yes | Added in 0.3.0 |
+| Tab groups | No | Later: needs a sidebar and a saved group model, which is its own release |
+| Tab search | No | Later: the tab strip is a row in a pane, not a full toolbar |
+| Tear a tab out into its own window | No | Later: Electron windowing from a plugin renderer is fragile |
+| Tab audio indicator and mute | No | Later |
+| Container tabs | No | Cannot: containers are a Firefox feature; Chromium has no equivalent to map onto |
+| **Navigation** | | |
+| Back and forward | Yes | Added in 0.3.0 |
+| Reload | Yes | Added in 0.3.0 |
+| Hard reload without the cache | Yes | Added in 0.3.0 |
+| Stop loading | Yes | Added in 0.3.0 |
+| Home button | Yes | Added in 0.3.0 |
+| Address-bar search with the default engine | Yes | Added in 0.3.0 |
+| Suggestions from local history and bookmarks | Yes | Added in 0.3.0 |
+| Search-engine suggestions while typing | Yes, opt-in | Added in 0.3.0: off by default, DuckDuckGo only. It sends the half-typed query to the search engine, so it is a choice, not a default |
+| History with search | Yes | Added in 0.3.0 |
+| Bookmarks with folders | Yes | Added in 0.3.0 |
+| Bookmarks bar | Yes | Added in 0.3.0 |
+| Proxy settings | No | Cannot: Chromium policy in the host app, not reachable from a plugin renderer |
+| DNS-over-HTTPS settings | No | Cannot, same reason |
+| **Reading** | | |
+| Zoom per tab | Yes, 40 %–300 % | Added in 0.3.0 |
+| Reset zoom | Yes | Added in 0.3.0 |
+| View a page full screen | Yes, the page fills the Obsidian window | Added in 0.3.0 |
+| Reader mode | Partial | Added in 0.3.0: an article extraction over the page's own DOM, not Firefox's Readability. Better extraction is later |
+| **Find in page** | | |
+| Match count | Yes | Added in 0.3.0 |
+| Next and previous match, wrapping | Yes | Added in 0.3.0 |
+| Highlight matches inside iframes | No | Later: the page script reads the top document only |
+| **Downloads** | | |
+| List downloads | Yes | Added in 0.3.0 |
+| Pause a download | Yes | Added in 0.3.0 |
+| Resume a paused or interrupted download | Yes, when Chromium says it can | Added in 0.3.0 |
+| Cancel a download | Yes | Added in 0.3.0 |
+| Show the file in its folder | Yes | Added in 0.3.0 |
+| Open a finished download | Yes | Added in 0.3.0 |
+| Download speed limits | No | Later |
+| Save a complete page | No | Later: a page archive needs a format and a writer of its own |
+| **Popups** | | |
+| `window.open` and `target="_blank"` open a new tab | Yes | Added in 0.3.0 |
+| Separate popup windows | No | Later: Electron windowing from a plugin renderer is fragile |
+| **Private browsing** | | |
+| A session that keeps no history and no cookies | Partial: a private tab | Added in 0.3.0. The tab runs on a throwaway partition, is never written to history, and its cookies are gone when it closes. There is no separate private window |
+| **Permissions** | | |
+| Camera and microphone | Yes, asked | Added in 0.3.0 |
+| Location | Yes, asked | Added in 0.3.0 |
+| Notifications | Yes, asked | Added in 0.3.0 |
+| Clipboard read and write | Yes, asked | Added in 0.3.0 |
+| Remember the answer per site | Yes | Added in 0.3.0 |
+| See and clear the remembered answers | Yes, in settings | Added in 0.3.0 |
+| **Site settings** | | |
+| Block images for a site | Yes | Added in 0.3.0 |
+| Block scripts for a site | Yes | Added in 0.3.0 |
+| Block cookies for a site | Yes | Added in 0.3.0 |
+| Block autoplay for a site | Yes | Added in 0.3.0 |
+| Custom fonts and colours per site | No | Later |
+| Per-site zoom that outlives the tab | No | Later: zoom is per tab today |
+| **Context menus** | | |
+| Page and link menu | Yes | Added in 0.3.0 |
+| Open a link in a new tab or a private tab | Yes | Added in 0.3.0 |
+| Copy a link | Yes | Added in 0.3.0 |
+| Save a link | Yes, through the download pipeline | Added in 0.3.0 |
+| Copy an image address | Yes | Added in 0.3.0 |
+| Save an image | Yes | Added in 0.3.0 |
+| Search the selection | Yes | Added in 0.3.0 |
+| View source | Yes, in a modal | Added in 0.3.0 |
+| Inspect | Yes, when the DevTools setting is on | Added in 0.3.0 |
+| Site settings for the page | Yes | Added in 0.3.0 |
+| **Night mode** | | |
+| Forced dark for a page | Partial | Added in 0.3.0: a colour filter, not a dark theme. Colours can look odd and images are turned back the right way round. It is not Firefox's Dark Reader |
+| A global dark switch | Partial, same limits | Added in 0.3.0 |
+| **Passwords and form autofill** | | |
+| Remember a login for a site | Partial: plain text in the vault's `data.json` | Added in 0.3.0. Off by default, never sent anywhere, no master password |
+| Fill the username and password | Yes, on a site with a saved login | Added in 0.3.0 |
+| Address and credit-card autofill | No | Cannot: that needs encrypted storage, and a plugin renderer has no keychain access |
+| **Capture** | | |
+| Screenshot the page into the vault | Yes | Added in 0.3.0 |
+| Copy the page text as Markdown | Yes | Added in 0.3.0 |
+| Send the page to a note | Yes | Added in 0.3.0 |
+| **PDF and images** | | |
+| View a PDF in the tab | Yes, Chromium's own viewer | Added in 0.3.0 |
+| View an image in the tab | Yes | Added in 0.3.0 |
+| Annotate a PDF | No | Later |
+| Fill a PDF form | No | Later |
+| The full PDF.js interface | No | Cannot: Chromium's viewer is not PDF.js, and a plugin cannot replace it |
+| **Out of reach** | | |
+| The Gecko engine | No | Cannot: Electron has one engine, Chromium, and no way to swap it |
+| Add-ons from addons.mozilla.org | No | Cannot: a Chromium page cannot run Firefox extensions |
+| Firefox Sync | No | Cannot: there is no Firefox account and no sync server, by design |
+| A Firefox account | No | Cannot: WebBat has no accounts and no server of its own |
+| Cross-device history without a server | No | Cannot: the vault carries notes, and the plugin keeps no server |
+| Total Cookie Protection | No | Cannot: Chromium's partitioning is not exposed to a plugin |
+| Extension APIs | No | Cannot, same as add-ons |
+| Mobile | No | Cannot: mobile Obsidian has no Electron. History, bookmarks, clips and logins still live in the vault and sync with it |
+
+## What this table means in practice
+
+WebBat covers the daily loop: open several pages, keep them in order, find a word, read an article,
+download a file, keep a page, and get the text into a note. It does not try to be a second browser
+install: there are no add-ons, no sync, no account and no proxy settings.
+
+The rest of the plugin's limits are in the README, and the things a page can still do to you are
+described there too. WebBat can sandbox a page; it cannot make an untrusted page safe to visit.

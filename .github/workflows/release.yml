@@ -90,6 +90,15 @@ jobs:
         if: steps.exists.outputs.skip != 'true'
         run: npm run build
 
+      - name: Write SHA256SUMS
+        if: steps.exists.outputs.skip != 'true'
+        # `sha256sum` output format: the hash, two spaces, the file name. The
+        # file covers the three files Obsidian installs.
+        run: |
+          set -eu
+          sha256sum main.js manifest.json styles.css > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Attest the built files
         if: steps.exists.outputs.skip != 'true'
         # A refused attestation must not cost the release: the step result is
@@ -195,10 +204,10 @@ jobs:
             exit 1
           fi
 
-          # Exactly the three files Obsidian installs. An extra file is
-          # reported as unsupported, so nothing else is attached.
+          # Exactly four files: the three Obsidian installs, plus the checksums
+          # for them. Nothing else is attached.
           if ! gh release create "$TAG" \
-               main.js manifest.json styles.css \
+               main.js manifest.json styles.css SHA256SUMS \
                --title "WebBat $VERSION" --generate-notes >/tmp/rel.log 2>&1; then
             echo "release create failed:"; cat /tmp/rel.log
             report "release/publish" "$(head -c 135 /tmp/rel.log | tr '\n' ' ')"

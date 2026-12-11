@@ -1,27 +1,47 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
-import type { BookmarkEntry, DownloadRecord, HistoryEntry } from "./types";
+import type { BookmarkEntry, DownloadRecord, HistoryEntry, SiteRules, StoredLogin } from "./types";
 import {
   ALLOWABLE_PERMISSIONS,
+  DEFAULT_CAPTURE_FOLDER,
   DEFAULT_CLIP_FOLDER,
   DEFAULT_PARTITION,
   DEFAULT_SEARCH_TEMPLATE,
   MAX_ZOOM,
   MIN_ZOOM,
+  PERMISSION_LABELS,
   PLUGIN_NAME,
 } from "./constants";
+import { describeRules, hostsWithRules } from "./core/siteSettings";
+import { originLabel } from "./core/logins";
 import type WebBatPlugin from "./main";
 
 export interface WebBatSettings {
   searchTemplate: string;
+  /** Ask the search engine for suggestions while typing. Off by default. */
+  searchSuggestions: boolean;
   clipFolder: string;
+  captureFolder: string;
   openClipInNewTab: boolean;
   allowFileUrls: boolean;
   defaultZoom: number;
+  /** Home page for the home button. Empty means the start screen. */
+  homeUrl: string;
   partition: string;
+  /** Permissions allowed for every site, without asking. */
   permissions: string[];
+  /** Remembered per-origin answers: { "https://example.com": { "media": true } }. */
+  permissionDecisions: Record<string, Record<string, boolean>>;
   devTools: boolean;
+  /** Force dark colours on every page unless a site says otherwise. */
+  darkPages: boolean;
+  /** Offer to remember logins. Off by default: the value is stored in plain text. */
+  rememberLogins: boolean;
+  logins: StoredLogin[];
+  siteRules: Record<string, SiteRules>;
   /** Last page opened in this vault, so opening the pane resumes where you were. */
   lastUrl: string;
+  /** Tabs that were open when the pane last closed, for "reopen last session". */
+  session: string[];
   history: HistoryEntry[];
   bookmarks: BookmarkEntry[];
   downloads: DownloadRecord[];
@@ -29,14 +49,23 @@ export interface WebBatSettings {
 
 export const DEFAULT_SETTINGS: WebBatSettings = {
   searchTemplate: DEFAULT_SEARCH_TEMPLATE,
+  searchSuggestions: false,
   clipFolder: DEFAULT_CLIP_FOLDER,
+  captureFolder: DEFAULT_CAPTURE_FOLDER,
   openClipInNewTab: true,
   allowFileUrls: false,
   defaultZoom: 1,
+  homeUrl: "",
   partition: DEFAULT_PARTITION,
   permissions: [],
+  permissionDecisions: {},
   devTools: false,
+  darkPages: false,
+  rememberLogins: false,
+  logins: [],
+  siteRules: {},
   lastUrl: "",
+  session: [],
   history: [],
   bookmarks: [],
   downloads: [],
@@ -76,6 +105,29 @@ export class WebBatSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+    new Setting(containerEl)
+      .setName("Search suggestions")
+      .setDesc(
+        "Ask the search engine what other people typed, as you type. This sends the half-typed words to the engine, so it is off by default and only works for DuckDuckGo. Local history and bookmarks are always searched on your device.",
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.searchSuggestions).onChange(async (value) => {
+          this.plugin.settings.searchSuggestions = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+    new Setting(containerEl)
+      .setName("Home page")
+      .setDesc("Where the home button goes. Empty means the WebBat start screen.")
+      .addText((text) =>
+        text
+          .setPlaceholder("https://example.com")
+          .setValue(this.plugin.settings.homeUrl)
+          .onChange(async (value) => {
+            this.plugin.settings.homeUrl = value.trim();
+            await this.plugin.saveSettings();
+          }),
+      );
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Clipping`).setHeading();
     new Setting(containerEl)
@@ -87,6 +139,18 @@ export class WebBatSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.clipFolder)
           .onChange(async (value) => {
             this.plugin.settings.clipFolder = value.trim() || DEFAULT_CLIP_FOLDER;
+            await this.plugin.saveSettings();
+          }),
+      );
+    new Setting(containerEl)
+      .setName("Screenshot folder")
+      .setDesc("Vault folder that page screenshots are written to.")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_CAPTURE_FOLDER)
+          .setValue(this.plugin.settings.captureFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.captureFolder = value.trim() || DEFAULT_CAPTURE_FOLDER;
             await this.plugin.saveSettings();
           }),
       );
@@ -103,12 +167,12 @@ export class WebBatSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Privacy and permissions`).setHeading();
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "WebBat sends nothing anywhere: no telemetry, no sync, no favicon lookups through a third party. Pages you open can of course talk to their own servers. Every browser permission is denied unless you allow it here, and only for http(s) origins.",
+      text: "WebBat sends nothing anywhere: no telemetry, no sync, no favicon lookups through a third party. Pages you open can of course talk to their own servers. A page that asks for a permission gets a question in the pane and the answer is remembered for that site. The toggles below always allow a permission for every site, without asking.",
     });
     for (const permission of ALLOWABLE_PERMISSIONS) {
       new Setting(containerEl)
-        .setName(`Allow ${permission}`)
-        .setDesc(`Pages may request "${permission}". Denied by default.`)
+        .setName(`Always allow ${permission}`)
+        .setDesc(`Pages may use ${PERMISSION_LABELS[permission] ?? permission} without a prompt.`)
         .addToggle((toggle) =>
           toggle.setValue(this.plugin.settings.permissions.includes(permission)).onChange(async (value) => {
             const set = new Set(this.plugin.settings.permissions);
@@ -120,6 +184,30 @@ export class WebBatSettingTab extends PluginSettingTab {
           }),
         );
     }
+
+    const remembered = Object.entries(this.plugin.settings.permissionDecisions ?? {});
+    const decisions = new Setting(containerEl)
+      .setName("Remembered site permissions")
+      .setDesc(
+        remembered.length === 0
+          ? "No site has answered a permission question yet."
+          : remembered
+              .map(
+                ([origin, answers]) =>
+                  `${originLabel(origin)}: ${Object.entries(answers)
+                    .map(([permission, granted]) => `${permission} ${granted ? "allowed" : "blocked"}`)
+                    .join(", ")}`,
+              )
+              .join(" · "),
+      );
+    decisions.addButton((button) =>
+      button.setButtonText("Forget all").onClick(async () => {
+        this.plugin.settings.permissionDecisions = {};
+        await this.plugin.saveSettings();
+        this.display();
+      }),
+    );
+
     new Setting(containerEl)
       .setName("Allow file:// pages")
       .setDesc("Local HTML files open in the pane. Off by default: local files are readable by any script they load.")
@@ -131,7 +219,7 @@ export class WebBatSettingTab extends PluginSettingTab {
       );
     new Setting(containerEl)
       .setName("Developer tools")
-      .setDesc("Allows Chrome DevTools to be opened for a tab's page. Off by default.")
+      .setDesc("Allows Chrome DevTools to be opened for a tab's page, from its right-click menu. Off by default.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.devTools).onChange(async (value) => {
           this.plugin.settings.devTools = value;
@@ -139,6 +227,70 @@ export class WebBatSettingTab extends PluginSettingTab {
           this.plugin.restartEngine();
         }),
       );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Reading`).setHeading();
+    new Setting(containerEl)
+      .setName("Night mode (force dark pages)")
+      .setDesc(
+        "Invert light pages so they read dark. This is a colour filter, not a site theme: colours can look odd, and images are turned back the right way round. The switch applies to every page; a site's own forced-dark setting only adds to it.",
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.darkPages).onChange(async (value) => {
+          this.plugin.settings.darkPages = value;
+          await this.plugin.saveSettings();
+          this.plugin.refreshSiteRules();
+        }),
+      );
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Logins`).setHeading();
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "WebBat can fill the username and password fields of a page for you. What it remembers is stored as plain text in this vault's plugin data file. It is never sent anywhere, and there is no master password, so turn this on only for a vault you would keep a password note in.",
+    });
+    new Setting(containerEl)
+      .setName("Remember logins")
+      .setDesc("Ask to save a login when you submit a form with a password.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.rememberLogins).onChange(async (value) => {
+          this.plugin.settings.rememberLogins = value;
+          if (!value) this.plugin.settings.logins = [];
+          this.plugin.engine?.setRememberLogins(value);
+          await this.plugin.saveSettings();
+          this.display();
+        }),
+      );
+    if (this.plugin.settings.logins.length === 0) {
+      containerEl.createEl("p", {
+        cls: "setting-item-description",
+        text: "No saved logins.",
+      });
+    }
+    for (const login of this.plugin.settings.logins) {
+      new Setting(containerEl)
+        .setName(originLabel(login.origin))
+        .setDesc(`${login.username} — saved ${new Date(login.savedAt).toLocaleDateString()}`)
+        .addButton((button) =>
+          button.setButtonText("Forget").onClick(async () => {
+            this.plugin.settings.logins = this.plugin.settings.logins.filter(
+              (entry) => entry.origin !== login.origin,
+            );
+            await this.plugin.saveSettings();
+            this.display();
+          }),
+        );
+    }
+
+    new Setting(containerEl).setName(`${PLUGIN_NAME} — Site settings`).setHeading();
+    const hosts = hostsWithRules(this.plugin.settings.siteRules);
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        hosts.length === 0
+          ? "No site has overrides. Set them per site from the pane's menu, or from a page's right-click menu."
+          : hosts
+              .map((host) => `${host}: ${describeRules({ ...this.plugin.settings.siteRules[host] })}`)
+              .join(" · "),
+    });
 
     new Setting(containerEl).setName(`${PLUGIN_NAME} — Engine`).setHeading();
     new Setting(containerEl)
@@ -156,7 +308,7 @@ export class WebBatSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Session partition")
       .setDesc(
-        "Chromium storage partition for the pane's pages, separate from Obsidian's own session. Change it to start with empty cookies.",
+        "Chromium storage partition for the pane's pages, separate from Obsidian's own session. Change it to start with empty cookies. Private tabs never use it.",
       )
       .addText((text) =>
         text

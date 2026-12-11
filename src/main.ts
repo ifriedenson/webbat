@@ -1,13 +1,19 @@
 import { Notice, Platform, Plugin, type WorkspaceLeaf, debounce } from "obsidian";
-import { PLUGIN_NAME, START_URL, VIEW_TYPE_WEBBAT } from "./constants";
+import { PERMISSION_LABELS, PLUGIN_NAME, START_URL, VIEW_TYPE_WEBBAT } from "./constants";
 import { ChromiumEngine } from "./engine/chromium";
 import { createFrameEngine } from "./engine/iframe";
 import type { BrowserEngine, HostOptions } from "./engine/engine";
 import { sanitizeHistory } from "./core/history";
+import { sanitizeBookmarks } from "./core/bookmarks";
+import { sanitizeDownloads } from "./core/downloads";
+import { sanitizeSiteRules, rulesFor, writeRules } from "./core/siteSettings";
+import { sanitizeLogins, saveLogin, originLabel, originKey } from "./core/logins";
 import { DEFAULT_SETTINGS, WebBatSettingTab, type WebBatSettings } from "./settings";
+import type { SiteRules } from "./types";
 import { WebBatView } from "./ui/webBatView";
 import { DownloadsModal } from "./ui/downloadsModal";
-import type { BookmarkEntry, ClipKind, DownloadRecord, EngineEvent } from "./types";
+import { AskModal } from "./ui/askModal";
+import type { ClipKind, DownloadRecord, EngineEvent, StoredLogin } from "./types";
 
 export default class WebBatPlugin extends Plugin {
   override settings: WebBatSettings = { ...DEFAULT_SETTINGS };
@@ -15,6 +21,8 @@ export default class WebBatPlugin extends Plugin {
 
   private readonly downloadListeners = new Set<() => void>();
   private saveDebounced = debounce(() => void this.saveSettings(), 800, true);
+  /** Permission questions the engine is waiting on, by request id. */
+  private readonly pendingPermissions = new Map<number, { permission: string; origin: string }>();
 
   override async onload(): Promise<void> {
     await this.loadSettings();
@@ -31,8 +39,8 @@ export default class WebBatPlugin extends Plugin {
         name: `${PLUGIN_NAME}: about this pane`,
         callback: () => {
           new Notice(
-            `${PLUGIN_NAME} needs the Obsidian desktop app. The pane is a Chromium view supplied by Electron; mobile Obsidian has no Electron, so there is nothing honest to show there.`,
-            10000,
+            `${PLUGIN_NAME} needs the Obsidian desktop app. The pane is a Chromium view supplied by Electron; mobile Obsidian has no Electron, so there is nothing honest to show there. History, bookmarks and clips still live in the vault and sync with it.`,
+            12000,
           );
         },
       });
@@ -42,6 +50,7 @@ export default class WebBatPlugin extends Plugin {
   }
 
   override onunload(): void {
+    this.captureSession();
     this.engine?.dispose();
     this.engine = null;
     this.downloadListeners.clear();
@@ -49,12 +58,18 @@ export default class WebBatPlugin extends Plugin {
 
   // ----------------------------------------------------------------- engine
 
-  private hostOptions(): HostOptions {
+  hostOptions(privateTab = false): HostOptions {
+    const partition = privateTab
+      ? `webbat-private-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`
+      : this.settings.partition;
     return {
-      partition: this.settings.partition,
+      partition,
       permissions: [...this.settings.permissions],
       zoom: this.settings.defaultZoom,
       devTools: this.settings.devTools,
+      private: privateTab,
+      dark: this.settings.darkPages,
+      rules: rulesFor(this.settings.siteRules, this.settings.lastUrl),
     };
   }
 
@@ -63,6 +78,14 @@ export default class WebBatPlugin extends Plugin {
     const options = this.hostOptions();
     this.engine = ChromiumEngine.create(options) ?? createFrameEngine(options);
     this.engine.on((event) => this.handleEngineEvent(event));
+    this.pushSiteRules();
+    // Chromium's own permission *checks* (navigator.permissions.query) read this
+    // map, so a remembered answer must reach it or a page sees a different truth
+    // than the one the prompt gave it.
+    this.engine.setRememberLogins(this.settings.rememberLogins);
+    if (this.engine instanceof ChromiumEngine) {
+      this.engine.setPermissionDecisions(this.settings.permissionDecisions);
+    }
     if (this.engine.kind === "iframe") {
       new Notice(
         `${PLUGIN_NAME}: Electron's remote module is unavailable, so pages open in a frame. Sites that refuse framing will not load.`,
@@ -82,21 +105,62 @@ export default class WebBatPlugin extends Plugin {
     }
   }
 
+  /** Send the current per-site rules to the shared session. */
+  pushSiteRules(): void {
+    this.engine?.setSiteRules(this.settings.siteRules);
+  }
+
+  /** Called after a site rule or the global dark switch changes. */
+  refreshSiteRules(): void {
+    this.pushSiteRules();
+    for (const view of this.getViews()) view.applyRulesToTabs();
+  }
+
+  setSiteRules(hostOrUrl: string, rules: SiteRules): void {
+    this.settings.siteRules = writeRules(this.settings.siteRules, hostOrUrl, rules);
+    void this.saveSettings();
+    this.refreshSiteRules();
+  }
+
+  rulesForUrl(url: string): SiteRules {
+    return rulesFor(this.settings.siteRules, url);
+  }
+
   private handleEngineEvent(event: EngineEvent): void {
-    if (event.type !== "download") return;
-    const record: DownloadRecord = { ...event.download };
+    switch (event.type) {
+      case "download":
+        this.onDownload(event.phase, event.download);
+        return;
+      case "permission-ask":
+        this.askPermission(event.requestId, event.permission, event.origin);
+        return;
+      case "login-captured":
+        this.offerLogin(event.origin, event.username, event.password);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private onDownload(_phase: string, incoming: DownloadRecord): void {
+    const record: DownloadRecord = { ...incoming };
     const index = this.settings.downloads.findIndex((item) => item.id === record.id);
+    const previous = index >= 0 ? this.settings.downloads[index] : null;
     if (index >= 0) this.settings.downloads[index] = record;
     else this.settings.downloads.unshift(record);
     this.settings.downloads = this.settings.downloads.slice(0, 100);
-    if (event.phase === "started") {
+    if (record.state === "completed" && previous?.state !== "completed") {
+      new Notice(`${PLUGIN_NAME}: saved ${record.filename}`);
+    } else if (record.state === "interrupted" && previous?.state !== "interrupted") {
+      new Notice(`${PLUGIN_NAME}: ${record.filename} was interrupted; the downloads panel can resume it.`);
+    } else if (record.state === "cancelled" && previous?.state !== "cancelled") {
+      new Notice(`${PLUGIN_NAME}: ${record.filename} was cancelled.`);
+    } else if (!previous) {
       new Notice(
         record.savePath
           ? `${PLUGIN_NAME}: downloading ${record.filename} to ${record.savePath}`
           : `${PLUGIN_NAME}: could not choose a save location for ${record.filename}; the download was not kept.`,
       );
-    } else if (event.phase === "completed") {
-      new Notice(`${PLUGIN_NAME}: saved ${record.filename}`);
     }
     for (const listener of this.downloadListeners) listener();
     this.saveDebounced();
@@ -111,26 +175,117 @@ export default class WebBatPlugin extends Plugin {
     return this.engine?.downloadDirectory || "";
   }
 
-
   openDownloads(): void {
     new DownloadsModal(this.app, this).open();
   }
 
-  openDevTools(tabId: string): void {
-    // DevTools need the main process; expose it through the engine's bridge.
-    const callable = this.engine as unknown as { call?: (method: string, ...args: unknown[]) => unknown };
-    if (typeof callable?.call === "function") {
-      new Notice(`${PLUGIN_NAME}: DevTools are opened by the page itself (Ctrl+Shift+I inside the pane) when enabled in settings.`);
+  // ------------------------------------------------------------ permissions
+
+  /** A remembered answer for this origin, or null when the user must be asked. */
+  rememberedPermission(origin: string, permission: string): boolean | null {
+    const answers = this.settings.permissionDecisions[origin];
+    if (!answers) return null;
+    const value = answers[permission];
+    return typeof value === "boolean" ? value : null;
+  }
+
+  rememberPermission(origin: string, permission: string, granted: boolean): void {
+    if (!origin) return;
+    const answers = { ...(this.settings.permissionDecisions[origin] ?? {}) };
+    answers[permission] = granted;
+    this.settings.permissionDecisions = { ...this.settings.permissionDecisions, [origin]: answers };
+    if (this.engine instanceof ChromiumEngine) {
+      this.engine.setPermissionDecisions(this.settings.permissionDecisions);
     }
-    void tabId;
+    void this.saveSettings();
+  }
+
+  /** Open DevTools for one tab when the devTools setting allows it. */
+  openDevTools(tabId: string): boolean {
+    if (this.engine instanceof ChromiumEngine) return this.engine.openDevTools(tabId);
+    return false;
+  }
+
+  private askPermission(requestId: number, permission: string, origin: string): void {
+    const engine = this.engine;
+    if (!engine) return;
+    const remembered = this.rememberedPermission(origin, permission);
+    if (remembered !== null) {
+      engine.answerPermission(requestId, remembered);
+      return;
+    }
+    if (this.settings.permissions.includes(permission)) {
+      engine.answerPermission(requestId, true);
+      return;
+    }
+    const allowed = !/^https?:\/\//i.test(origin) ? false : true;
+    if (!allowed) {
+      engine.answerPermission(requestId, false);
+      return;
+    }
+
+    this.pendingPermissions.set(requestId, { permission, origin });
+    let host = origin;
+    try {
+      host = new URL(origin).host;
+    } catch {
+      /* keep the raw origin */
+    }
+    const label = PERMISSION_LABELS[permission] ?? permission;
+    new AskModal(this.app, {
+      title: `${PLUGIN_NAME}: a site wants a permission`,
+      body: `${host} asks to use ${label}. The answer is remembered for this site only, and can be changed in settings.`,
+      detail: `${permission} — ${origin}`,
+      confirmText: "Allow",
+      cancelText: "Block",
+      onConfirm: () => {
+        this.pendingPermissions.delete(requestId);
+        this.rememberPermission(origin, permission, true);
+        this.engine?.answerPermission(requestId, true);
+      },
+      onCancel: () => {
+        this.pendingPermissions.delete(requestId);
+        this.rememberPermission(origin, permission, false);
+        this.engine?.answerPermission(requestId, false);
+      },
+    }).open();
+  }
+
+  // ----------------------------------------------------------------- logins
+
+  loginFor(url: string): StoredLogin | null {
+    const origin = originKey(url);
+    if (!origin || !this.settings.rememberLogins) return null;
+    return this.settings.logins.find((entry) => entry.origin === origin) ?? null;
+  }
+
+  private offerLogin(origin: string, username: string, password: string): void {
+    if (!this.settings.rememberLogins) return;
+    if (!originKey(origin) || !username || !password) return;
+    const existing = this.settings.logins.find((entry) => entry.origin === origin);
+    if (existing && existing.username === username && existing.password === password) return;
+    new AskModal(this.app, {
+      title: `${PLUGIN_NAME}: save this login?`,
+      body: `Save the login for ${originLabel(origin)} in this vault's plugin data file? It is stored as plain text and never sent anywhere.`,
+      detail: `${username} at ${originLabel(origin)}`,
+      confirmText: "Save",
+      cancelText: "Not now",
+      onConfirm: () => {
+        this.settings.logins = saveLogin(this.settings.logins, { origin, username, password });
+        void this.saveSettings();
+        new Notice(`${PLUGIN_NAME}: login saved for ${originLabel(origin)}.`);
+      },
+    }).open();
+  }
+
+  forgetLogin(origin: string): void {
+    this.settings.logins = this.settings.logins.filter((entry) => entry.origin !== origin);
+    void this.saveSettings();
   }
 
   // --------------------------------------------------------------- history
 
   recordVisit(url: string, title: string): void {
-    this.settings.history = sanitizeHistory(
-      [...this.settings.history].length ? this.settings.history : [],
-    );
     this.settings.history = recordVisitPure(this.settings.history, url, title);
     this.settings.lastUrl = url;
     this.saveDebounced();
@@ -191,6 +346,19 @@ export default class WebBatPlugin extends Plugin {
     return view.clip(kind);
   }
 
+  /** Remember the open tabs so "reopen last session" has something to open. */
+  captureSession(): void {
+    const view = this.getViews()[0];
+    if (!view) return;
+    const urls = view
+      .getTabs()
+      .map((tab) => tab.url)
+      .filter((url) => url && url !== START_URL);
+    if (urls.length === 0) return;
+    this.settings.session = urls;
+    this.saveDebounced();
+  }
+
   // -------------------------------------------------------------- commands
 
   private registerCommands(): void {
@@ -211,17 +379,28 @@ export default class WebBatPlugin extends Plugin {
 
     viewCommand("open-pane", `${PLUGIN_NAME}: open browser pane`, () => {});
     viewCommand("new-tab", `${PLUGIN_NAME}: new tab`, (view) => void view.newTab());
+    viewCommand("new-private-tab", `${PLUGIN_NAME}: new private tab`, (view) => void view.newPrivateTab());
     viewCommand("close-tab", `${PLUGIN_NAME}: close tab`, (view) => void view.closeActiveTab());
+    viewCommand("duplicate-tab", `${PLUGIN_NAME}: duplicate tab`, (view) => void view.duplicateActiveTab());
+    viewCommand("pin-tab", `${PLUGIN_NAME}: pin or unpin tab`, (view) => view.pinActiveTab());
+    viewCommand("restore-closed-tab", `${PLUGIN_NAME}: restore closed tab`, (view) =>
+      void view.restoreClosedTab(),
+    );
+    viewCommand("reopen-session", `${PLUGIN_NAME}: reopen last session`, (view) => void view.reopenSession());
     viewCommand("next-tab", `${PLUGIN_NAME}: next tab`, (view) => view.nextTab());
     viewCommand("previous-tab", `${PLUGIN_NAME}: previous tab`, (view) => view.previousTab());
     viewCommand("back", `${PLUGIN_NAME}: back`, (view) => view.back());
     viewCommand("forward", `${PLUGIN_NAME}: forward`, (view) => view.forward());
     viewCommand("reload", `${PLUGIN_NAME}: reload or stop`, (view) => view.reload());
+    viewCommand("hard-reload", `${PLUGIN_NAME}: reload without cache`, (view) => view.hardReload());
     viewCommand("stop", `${PLUGIN_NAME}: stop loading`, (view) => view.stop());
+    viewCommand("home", `${PLUGIN_NAME}: go home`, (view) => void view.goHome());
     viewCommand("focus-address", `${PLUGIN_NAME}: focus address bar`, (view) =>
       view.focusAddressBar(),
     );
     viewCommand("find", `${PLUGIN_NAME}: find in page`, (view) => view.openFind());
+    viewCommand("find-next", `${PLUGIN_NAME}: find next match`, (view) => view.findNext());
+    viewCommand("find-previous", `${PLUGIN_NAME}: find previous match`, (view) => view.findPrevious());
     viewCommand("zoom-in", `${PLUGIN_NAME}: zoom in`, (view) => view.zoomIn());
     viewCommand("zoom-out", `${PLUGIN_NAME}: zoom out`, (view) => view.zoomOut());
     viewCommand("zoom-reset", `${PLUGIN_NAME}: reset zoom`, (view) => view.resetZoom());
@@ -229,7 +408,25 @@ export default class WebBatPlugin extends Plugin {
       view.toggleBookmark(),
     );
     viewCommand("bookmarks", `${PLUGIN_NAME}: show bookmarks`, (view) => view.showBookmarks());
+    viewCommand("bookmarks-bar", `${PLUGIN_NAME}: show or hide the bookmarks bar`, (view) =>
+      view.toggleBookmarksBar(),
+    );
+    viewCommand("history", `${PLUGIN_NAME}: show history`, (view) => view.showHistory());
     viewCommand("downloads", `${PLUGIN_NAME}: show downloads`, (view) => view.showDownloads());
+    viewCommand("site-settings", `${PLUGIN_NAME}: site settings for this page`, (view) =>
+      view.showSiteSettings(),
+    );
+    viewCommand("toggle-dark", `${PLUGIN_NAME}: night mode for this page`, (view) =>
+      view.toggleDark(),
+    );
+    viewCommand("reader", `${PLUGIN_NAME}: reader mode`, (view) => view.toggleReader());
+    viewCommand("screenshot", `${PLUGIN_NAME}: capture this page`, (view) => void view.capturePage());
+    viewCommand("send-to-note", `${PLUGIN_NAME}: send this page to a note`, (view) =>
+      void view.clip("page"),
+    );
+    viewCommand("copy-markdown", `${PLUGIN_NAME}: copy page text as Markdown`, (view) =>
+      void view.copyPageMarkdown(),
+    );
     viewCommand("open-external", `${PLUGIN_NAME}: open page in default browser`, (view) =>
       view.openExternalCurrent(),
     );
@@ -267,17 +464,26 @@ export default class WebBatPlugin extends Plugin {
     const stored = (await this.loadData()) as Partial<WebBatSettings> | null;
     const merged: WebBatSettings = { ...DEFAULT_SETTINGS, ...(stored ?? {}) };
     merged.history = sanitizeHistory(merged.history);
-    merged.bookmarks = Array.isArray(merged.bookmarks)
-      ? merged.bookmarks.filter(
-          (bookmark): bookmark is BookmarkEntry =>
-            !!bookmark && typeof bookmark.url === "string" && /^https?:\/\//i.test(bookmark.url),
-        )
-      : [];
-    merged.downloads = Array.isArray(merged.downloads)
-      ? merged.downloads.filter((item): item is DownloadRecord => !!item && typeof item.id === "number")
+    merged.bookmarks = sanitizeBookmarks(merged.bookmarks);
+    merged.downloads = sanitizeDownloads(merged.downloads);
+    merged.logins = sanitizeLogins(merged.logins);
+    merged.siteRules = sanitizeSiteRules(merged.siteRules);
+    merged.session = Array.isArray(merged.session)
+      ? merged.session.filter((url): url is string => typeof url === "string")
       : [];
     if (!Array.isArray(merged.permissions)) merged.permissions = [];
+    if (!merged.permissionDecisions || typeof merged.permissionDecisions !== "object") {
+      merged.permissionDecisions = {};
+    }
     merged.lastUrl = typeof merged.lastUrl === "string" ? merged.lastUrl : "";
+    merged.homeUrl = typeof merged.homeUrl === "string" ? merged.homeUrl : "";
+    merged.captureFolder =
+      typeof merged.captureFolder === "string" && merged.captureFolder.trim()
+        ? merged.captureFolder
+        : DEFAULT_SETTINGS.captureFolder;
+    merged.searchSuggestions = merged.searchSuggestions === true;
+    merged.darkPages = merged.darkPages === true;
+    merged.rememberLogins = merged.rememberLogins === true;
     if (typeof merged.defaultZoom !== "number" || !Number.isFinite(merged.defaultZoom)) {
       merged.defaultZoom = 1;
     }
@@ -290,12 +496,13 @@ export default class WebBatPlugin extends Plugin {
   }
 }
 
-/** Local alias so the plugin file does not shadow the imported helper name. */
+/** Record one visit: one row per URL, counts and timestamps folded in. */
 function recordVisitPure(
   entries: WebBatSettings["history"],
   url: string,
   title: string,
 ): WebBatSettings["history"] {
+  if (!url || !/^https?:\/\//i.test(url)) return entries;
   const now = Date.now();
   const index = entries.findIndex((entry) => entry.url === url);
   if (index >= 0) {
@@ -307,6 +514,7 @@ function recordVisitPure(
       visits: previous.visits + 1,
       lastVisit: now,
     };
+    next.sort((a, b) => b.lastVisit - a.lastVisit);
     return next;
   }
   return [

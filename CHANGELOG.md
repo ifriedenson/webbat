@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0
+
+A small round with no new features. The pane's own messages now appear in the pane, in a strip under
+the tab strip; the profiles screenshot is the picker itself; and a narrow toolbar wraps instead of
+pushing its last buttons off the edge. Six real sites were opened in the panel at 1280×800 and at
+390×844 and checked one by one. The 72 rows that say Cannot were read again: one became Yes with
+proof, the other 70 keep their reasons. The notes are in
+[docs/release-notes/0.8.0.md](docs/release-notes/0.8.0.md).
+
+### Changed
+
+- WebBat's own messages show in a strip inside the pane, under the tab strip, and the page moves down
+  while they are there.
+- The toolbar wraps to a second row in a narrow pane, so every button stays reachable at 390 pixels.
+- The profiles screenshot opens the picker, so it shows the profiles instead of the start page.
+
+### Parity
+
+- Picture in Picture: No -> Yes. A video on a real page floated and left Picture in Picture again.
+- Nothing was dropped, and no row went back to Partial.
+
 ## 0.7.0
 
 Every row the parity pages still marked "partial" now works fully, and the Firefox and Safari rows

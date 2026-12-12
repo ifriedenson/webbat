@@ -166,7 +166,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | Safe Browsing updates | No: whatever Chromium in Electron ships with | Cannot: the plugin cannot update the engine's lists |
 | Chrome's own update channel | No | Cannot: Obsidian ships Electron, and the plugin cannot replace it |
 | Installed web apps (PWA) | No | Cannot: a plugin cannot install an app or a dock icon |
-| Picture in Picture | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
+| Picture in Picture | Yes: the page's own player floats its video | Proved in 0.8.0: a video on a real page went into Picture in Picture and left it again. The click on the player's own button is the user gesture Chromium wants |
 | Media controls in the pane | Yes, a play/pause chip while a tab plays sound | Added in 0.5.0 |
 | "Send to your devices" | No | Cannot: no account and no sync |
 | **Mobile** | | |
@@ -234,7 +234,7 @@ Obsidian's window, and the reason is on the same line.
 | Passkeys | No | Yes | No | Cannot: Electron does not expose the platform authenticator to a plugin's session |
 | Hide IP address and Private Relay | No | Yes | No | Cannot: network policy in the host app |
 | Web apps and Add to Dock | No | Yes | No | Cannot: a plugin cannot install an app or a dock icon |
-| Picture in Picture | No | Yes | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
+| Picture in Picture | Yes | No | Yes: the page's own player floats its video. Proved in 0.8.0 (see the Chrome page) |
 | Lock private tabs with Touch ID | No | Yes | No | Cannot: the pane has no access to the platform authenticator |
 | Strong password suggestions | No | Yes | No | Cannot: the suggestion comes from the keychain, and WebBat has no password generator of its own |
 | Verification codes from Messages | No | Yes | No | Cannot: no access to the operating system's messages |

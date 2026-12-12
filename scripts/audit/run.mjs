@@ -2616,7 +2616,7 @@ async function main() {
 
   await check("Screenshots", "A final desktop screenshot of the pane was captured", async () => {
     await sleep(1200);
-    const file = await shot("pane-0.7.0.png");
+    const file = await shot(`pane-${EXPECTED_VERSION}.png`);
     return `docs/${file}`;
   });
 }

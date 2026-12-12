@@ -5,7 +5,6 @@ import {
   type Menu,
   Menu as ObsidianMenu,
   Modal,
-  Notice,
   type TFile,
   type WorkspaceLeaf,
   normalizePath,
@@ -183,6 +182,9 @@ export class WebBatView extends ItemView {
   private startShown = false;
   /** Checks once a minute whether a background tab should sleep. */
   private sleepTimer: number | null = null;
+  /** The strip under the tab strip where the pane's own notices appear. */
+  private toastBarEl: HTMLElement | null = null;
+  private toastTimer: number | null = null;
   /** The tab whose page asked for full screen, if any. */
   private fullscreenTab: string | null = null;
   private notedFullscreen = false;
@@ -258,7 +260,7 @@ export class WebBatView extends ItemView {
         if (!this.fullscreenTab) return true;
         this.fullscreenTab = null;
         this.queueSync();
-        new Notice(`${PLUGIN_NAME}: left the full-window page view.`);
+        this.notify(`${PLUGIN_NAME}: left the full-window page view.`);
         return false;
       });
     }
@@ -397,6 +399,8 @@ export class WebBatView extends ItemView {
     this.iconButton(this.toolbarEl, "more-horizontal", "More", (event) => this.showMoreMenu(event));
 
     this.bookmarksBarEl = root.createDiv({ cls: "webbat-bookmarksbar is-hidden" });
+
+    this.toastBarEl = root.createDiv({ cls: "webbat-toastbar is-hidden" });
 
     this.findBarEl = root.createDiv({ cls: "webbat-findbar is-hidden" });
     const findShell = this.findBarEl.createDiv({ cls: "webbat-find-shell" });
@@ -811,7 +815,7 @@ export class WebBatView extends ItemView {
   ): Promise<Tab | null> {
     const engine = this.plugin.engine;
     if (!engine) {
-      new Notice(`${PLUGIN_NAME} needs the desktop app: the pane is a Chromium view that Electron provides.`);
+      this.notify(`${PLUGIN_NAME} needs the desktop app: the pane is a Chromium view that Electron provides.`);
       return null;
     }
     const id = createTabId(this.tabs.map((tab) => tab.id));
@@ -827,7 +831,7 @@ export class WebBatView extends ItemView {
       rules,
     });
     if (!host) {
-      new Notice(`${PLUGIN_NAME}: the browser engine could not open a tab.`);
+      this.notify(`${PLUGIN_NAME}: the browser engine could not open a tab.`);
       return null;
     }
     host.attach(this.viewportEl);
@@ -934,7 +938,7 @@ export class WebBatView extends ItemView {
   async newPrivateTab(url: string = START_URL): Promise<Tab | null> {
     const tab = await this.newTab(url, true, { private: true });
     if (tab) {
-      new Notice(
+      this.notify(
         `${PLUGIN_NAME}: private tab. Nothing from it is written to history, and its cookies live in memory until it closes.`,
       );
     }
@@ -959,18 +963,18 @@ export class WebBatView extends ItemView {
     this.tabs.splice(0, this.tabs.length, ...orderTabs(this.tabs));
     this.renderTabs();
     this.queueSync();
-    new Notice(`${PLUGIN_NAME}: tab ${tab.pinned ? "pinned" : "unpinned"}.`);
+    this.notify(`${PLUGIN_NAME}: tab ${tab.pinned ? "pinned" : "unpinned"}.`);
   }
 
   async restoreClosedTab(): Promise<void> {
     const { tab, stack } = popClosed(this.closedTabs);
     this.closedTabs = stack;
     if (!tab) {
-      new Notice(`${PLUGIN_NAME}: there is no closed tab to restore.`);
+      this.notify(`${PLUGIN_NAME}: there is no closed tab to restore.`);
       return;
     }
     const opened = await this.newTab(tab.url, true, { pinned: tab.pinned });
-    if (opened) new Notice(`${PLUGIN_NAME}: restored ${tabLabel(tab.title, tab.url)}.`);
+    if (opened) this.notify(`${PLUGIN_NAME}: restored ${tabLabel(tab.title, tab.url)}.`);
   }
 
   async reopenSession(): Promise<void> {
@@ -979,11 +983,11 @@ export class WebBatView extends ItemView {
       (url) => url === START_URL || !!normalizeInput(url, { allowFileUrls: true }),
     );
     if (urls.length === 0) {
-      new Notice(`${PLUGIN_NAME}: there is no saved session to reopen.`);
+      this.notify(`${PLUGIN_NAME}: there is no saved session to reopen.`);
       return;
     }
     urls.forEach((url, index) => void this.newTab(url, index === 0));
-    new Notice(`${PLUGIN_NAME}: reopened ${urls.length} tab(s) from the last session.`);
+    this.notify(`${PLUGIN_NAME}: reopened ${urls.length} tab(s) from the last session.`);
   }
 
   hardReload(): void {
@@ -1129,7 +1133,7 @@ export class WebBatView extends ItemView {
       allowFileUrls: this.plugin.settings.allowFileUrls,
     });
     if (!target) {
-      new Notice(`${PLUGIN_NAME}: that is not a page address (only http, https${this.plugin.settings.allowFileUrls ? ", file" : ""} and about:blank open here).`);
+      this.notify(`${PLUGIN_NAME}: that is not a page address (only http, https${this.plugin.settings.allowFileUrls ? ", file" : ""} and about:blank open here).`);
       return;
     }
     let tab = this.activeTab();
@@ -1411,7 +1415,7 @@ export class WebBatView extends ItemView {
     tab.zoom = host.setZoom(1);
     this.plugin.setSiteZoom(tab.url, tab.zoom);
     this.renderTabs();
-    new Notice(`${PLUGIN_NAME}: zoom 100%`);
+    this.notify(`${PLUGIN_NAME}: zoom 100%`);
   }
 
   private zoomBy(delta: number): void {
@@ -1422,7 +1426,7 @@ export class WebBatView extends ItemView {
     tab.zoom = host.setZoom(next);
     // The zoom is remembered for the host, so a new tab to the same site keeps it.
     this.plugin.setSiteZoom(tab.url, tab.zoom);
-    new Notice(`${PLUGIN_NAME}: zoom ${Math.round(tab.zoom * 100)}%`);
+    this.notify(`${PLUGIN_NAME}: zoom ${Math.round(tab.zoom * 100)}%`);
   }
 
   // ------------------------------------------------------------------- clip
@@ -1453,7 +1457,7 @@ export class WebBatView extends ItemView {
   async clip(kind: ClipKind, announce = true): Promise<{ path: string; content: string } | null> {
     const tab = this.activeTab();
     if (!tab) {
-      new Notice(`${PLUGIN_NAME}: there is no page to clip.`);
+      this.notify(`${PLUGIN_NAME}: there is no page to clip.`);
       return null;
     }
     const host = this.hosts.get(tab.id);
@@ -1461,7 +1465,7 @@ export class WebBatView extends ItemView {
     if (kind !== "link") {
       snapshot = host ? await host.snapshot() : null;
       if (!snapshot || (kind === "page" && !snapshot.html)) {
-        new Notice(
+        this.notify(
           `${PLUGIN_NAME}: this page could not be read for a ${kind} clip${this.plugin.engine?.kind === "iframe" ? " in frame mode" : ""}. A link clip still works.`,
         );
         if (kind === "page") return null;
@@ -1484,7 +1488,7 @@ export class WebBatView extends ItemView {
     await this.ensureFolder(folder);
     const existing = this.app.vault.getAbstractFileByPath(path);
     if (existing) {
-      new Notice(`${PLUGIN_NAME}: ${path} already exists.`);
+      this.notify(`${PLUGIN_NAME}: ${path} already exists.`);
       return null;
     }
     const file = await this.app.vault.create(path, note.content);
@@ -1492,7 +1496,7 @@ export class WebBatView extends ItemView {
       const leaf = this.app.workspace.getLeaf("tab");
       await leaf.openFile(file);
     }
-    if (announce) new Notice(`${PLUGIN_NAME}: clipped to ${path}`);
+    if (announce) this.notify(`${PLUGIN_NAME}: clipped to ${path}`);
     return { path, content: note.content };
   }
 
@@ -1514,7 +1518,7 @@ export class WebBatView extends ItemView {
   toggleBookmark(): void {
     const tab = this.activeTab();
     if (!tab || !tab.url || tab.url === START_URL) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     const existing = this.plugin.settings.bookmarks.find((bookmark) => bookmark.url === tab.url);
@@ -1527,7 +1531,7 @@ export class WebBatView extends ItemView {
       onSubmit: (result) => {
         if (result.remove) {
           this.plugin.settings.bookmarks = removeBookmark(this.plugin.settings.bookmarks, tab.url);
-          new Notice(`${PLUGIN_NAME}: bookmark removed.`);
+          this.notify(`${PLUGIN_NAME}: bookmark removed.`);
         } else {
           const updated = addBookmark(this.plugin.settings.bookmarks, {
             url: tab.url,
@@ -1536,7 +1540,7 @@ export class WebBatView extends ItemView {
           });
           this.plugin.settings.bookmarks = updated.list;
           this.lastFolder = normalizeFolder(result.folder);
-          new Notice(
+          this.notify(
             updated.added
               ? `${PLUGIN_NAME}: bookmarked to ${this.lastFolder}.`
               : `${PLUGIN_NAME}: bookmark updated.`,
@@ -1604,7 +1608,7 @@ export class WebBatView extends ItemView {
     const next = !this.bookmarksBarShown();
     this.bookmarksBarVisible = next;
     this.renderBookmarksBar();
-    new Notice(`${PLUGIN_NAME}: bookmarks bar ${next ? "shown" : "hidden"}.`);
+    this.notify(`${PLUGIN_NAME}: bookmarks bar ${next ? "shown" : "hidden"}.`);
   }
 
   private bookmarksBarShown(): boolean {
@@ -1736,12 +1740,12 @@ export class WebBatView extends ItemView {
   showSiteSettings(): void {
     const tab = this.activeTab();
     if (!tab || !tab.url || tab.url === START_URL) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     const host = hostKey(tab.url);
     if (!host) {
-      new Notice(`${PLUGIN_NAME}: this page has no site to configure.`);
+      this.notify(`${PLUGIN_NAME}: this page has no site to configure.`);
       return;
     }
     new SiteSettingsModal(this.app, {
@@ -1767,14 +1771,14 @@ export class WebBatView extends ItemView {
     tab.dark = !tab.dark;
     host.setDark(tab.dark || this.plugin.settings.darkPages || this.plugin.rulesForUrl(tab.url).dark);
     this.renderTabs();
-    new Notice(`${PLUGIN_NAME}: night mode ${tab.dark ? "on" : "off"} for this page.`);
+    this.notify(`${PLUGIN_NAME}: night mode ${tab.dark ? "on" : "off"} for this page.`);
   }
 
   toggleReader(): void {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open an article first.`);
+      this.notify(`${PLUGIN_NAME}: open an article first.`);
       return;
     }
     host.reader(this.readerOptions());
@@ -1817,7 +1821,7 @@ export class WebBatView extends ItemView {
     if (!check || !check.article || check.length < 500) return;
     if (tab.reader) return;
     host.reader(this.readerOptions());
-    new Notice(`${PLUGIN_NAME}: reader mode turned on for this article.`);
+    this.notify(`${PLUGIN_NAME}: reader mode turned on for this article.`);
   }
 
   // ------------------------------------------------- reading list and groups
@@ -1826,16 +1830,16 @@ export class WebBatView extends ItemView {
   toggleReadingList(): void {
     const tab = this.activeTab();
     if (!tab || !tab.url || tab.url === START_URL || !/^https?:/i.test(tab.url)) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     const list = this.plugin.settings.readingList;
     if (inReadingList(list, tab.url)) {
       this.plugin.settings.readingList = removeFromReadingList(list, tab.url);
-      new Notice(`${PLUGIN_NAME}: removed from the reading list.`);
+      this.notify(`${PLUGIN_NAME}: removed from the reading list.`);
     } else {
       this.plugin.settings.readingList = addToReadingList(list, { url: tab.url, title: tab.title });
-      new Notice(`${PLUGIN_NAME}: saved to the reading list.`);
+      this.notify(`${PLUGIN_NAME}: saved to the reading list.`);
     }
     void this.plugin.saveSettings();
   }
@@ -1876,7 +1880,7 @@ export class WebBatView extends ItemView {
     tab.muted = host.setMuted(!tab.muted);
     if (!tab.muted) tab.audible = false;
     this.renderTabs();
-    new Notice(`${PLUGIN_NAME}: ${tab.muted ? "muted" : "unmuted"} this tab.`);
+    this.notify(`${PLUGIN_NAME}: ${tab.muted ? "muted" : "unmuted"} this tab.`);
   }
 
   /**
@@ -1968,7 +1972,7 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     const preview = (await host.capture()) ?? "";
@@ -1994,7 +1998,7 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return null;
     }
     const chosen = options ? normalizePrintOptions(options) : null;
@@ -2011,7 +2015,7 @@ export class WebBatView extends ItemView {
         : undefined,
     );
     if (!data) {
-      new Notice(`${PLUGIN_NAME}: this engine could not print the page.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not print the page.`);
       return null;
     }
     const folder = this.plugin.settings.captureFolder;
@@ -2024,7 +2028,7 @@ export class WebBatView extends ItemView {
       path = `${base} ${index}.pdf`;
     }
     const file = await this.app.vault.createBinary(path, base64Bytes(data));
-    new Notice(`${PLUGIN_NAME}: saved the page as ${file.path}`);
+    this.notify(`${PLUGIN_NAME}: saved the page as ${file.path}`);
     return file.path;
   }
 
@@ -2069,7 +2073,7 @@ export class WebBatView extends ItemView {
   async openTabGroup(name: string): Promise<void> {
     const group = findTabGroup(this.plugin.settings.tabGroups, name);
     if (!group || group.urls.length === 0) {
-      new Notice(`${PLUGIN_NAME}: that group is empty.`);
+      this.notify(`${PLUGIN_NAME}: that group is empty.`);
       return;
     }
     const others = this.tabs.filter((tab) => !tab.pinned);
@@ -2082,7 +2086,7 @@ export class WebBatView extends ItemView {
       await this.newTab(group.urls[0], true);
     }
     for (const url of group.urls.slice(1)) await this.newTab(url, false);
-    new Notice(`${PLUGIN_NAME}: opened the group "${group.name}" (${group.urls.length} pages).`);
+    this.notify(`${PLUGIN_NAME}: opened the group "${group.name}" (${group.urls.length} pages).`);
   }
 
   /** Push the site's rules and the current night-mode state to every page. */
@@ -2117,12 +2121,12 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return null;
     }
     const png = await host.capture();
     if (!png) {
-      new Notice(`${PLUGIN_NAME}: this engine could not capture the page.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not capture the page.`);
       return null;
     }
     const folder = this.plugin.settings.captureFolder;
@@ -2137,7 +2141,7 @@ export class WebBatView extends ItemView {
       path = `${base} ${index}.png`;
     }
     const file = await this.app.vault.createBinary(path, base64Bytes(png));
-    new Notice(`${PLUGIN_NAME}: screenshot saved to ${file.path}`);
+    this.notify(`${PLUGIN_NAME}: screenshot saved to ${file.path}`);
     return file.path;
   }
 
@@ -2145,17 +2149,17 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     const snapshot = await host.snapshot();
     if (!snapshot || !snapshot.html) {
-      new Notice(`${PLUGIN_NAME}: this page could not be read as Markdown.`);
+      this.notify(`${PLUGIN_NAME}: this page could not be read as Markdown.`);
       return;
     }
     const markdown = `${htmlToMarkdown(snapshot.html).trim()}\n`;
     await navigator.clipboard.writeText(markdown);
-    new Notice(`${PLUGIN_NAME}: ${markdown.length.toLocaleString()} characters of Markdown copied.`);
+    this.notify(`${PLUGIN_NAME}: ${markdown.length.toLocaleString()} characters of Markdown copied.`);
   }
 
   // ---------------------------------------------------------- page menu
@@ -2269,7 +2273,7 @@ export class WebBatView extends ItemView {
       item.setTitle("View page source").setIcon("code").onClick(async () => {
         const source = await host.source();
         if (!source) {
-          new Notice(`${PLUGIN_NAME}: this engine could not read the page source.`);
+          this.notify(`${PLUGIN_NAME}: this engine could not read the page source.`);
           return;
         }
         new SourceModal(this.app, tab.url, source).open();
@@ -2321,7 +2325,7 @@ export class WebBatView extends ItemView {
           .onClick(() => {
             const tab = this.activeTab();
             if (tab && this.plugin.openDevTools(tab.id)) return;
-            new Notice(
+            this.notify(
               `${PLUGIN_NAME}: DevTools could not open here. Click the page, then press Ctrl+Shift+I (Cmd+Alt+I on macOS).`,
             );
           }),
@@ -2336,7 +2340,7 @@ export class WebBatView extends ItemView {
   private async copyText(text: string): Promise<void> {
     if (!text) return;
     await navigator.clipboard.writeText(text);
-    new Notice(`${PLUGIN_NAME}: copied.`);
+    this.notify(`${PLUGIN_NAME}: copied.`);
   }
 
   showDownloads(): void {
@@ -2474,7 +2478,7 @@ export class WebBatView extends ItemView {
         const tab = this.activeTab();
         if (!tab || !tab.url) return;
         await navigator.clipboard.writeText(tab.url);
-        new Notice(`${PLUGIN_NAME}: URL copied.`);
+        this.notify(`${PLUGIN_NAME}: URL copied.`);
       }),
     );
     if (this.plugin.settings.devTools) {
@@ -2483,7 +2487,7 @@ export class WebBatView extends ItemView {
           .setTitle("Open DevTools for this tab")
           .setIcon("terminal")
           .onClick(() =>
-            new Notice(
+            this.notify(
               `${PLUGIN_NAME}: DevTools open inside the page with Ctrl+Shift+I when the setting is on.`,
             ),
           ),
@@ -2578,7 +2582,7 @@ export class WebBatView extends ItemView {
         }
         break;
       case "blocked":
-        new Notice(`${PLUGIN_NAME}: blocked a navigation. ${event.reason}`);
+        this.notify(`${PLUGIN_NAME}: blocked a navigation. ${event.reason}`);
         break;
       case "popup": {
         // window.open and target=_blank become a real tab of this pane. With
@@ -2603,7 +2607,7 @@ export class WebBatView extends ItemView {
         this.renderToolbar();
         return;
       case "popup-blocked":
-        new Notice(
+        this.notify(
           `${PLUGIN_NAME}: blocked a popup${event.url ? ` (${prettyUrl(event.url)})` : ""}. Only http and https pages open in a tab.`,
         );
         return;
@@ -2632,7 +2636,7 @@ export class WebBatView extends ItemView {
       case "reader":
         tab.reader = event.on;
         this.renderTabs();
-        new Notice(`${PLUGIN_NAME}: reader mode ${event.on ? "on" : "off"}.`);
+        this.notify(`${PLUGIN_NAME}: reader mode ${event.on ? "on" : "off"}.`);
         return;
       case "context-menu":
         this.activateTab(tab.id);
@@ -2662,7 +2666,7 @@ export class WebBatView extends ItemView {
     this.fullscreenTab = hostId;
     if (hostId && !this.notedFullscreen) {
       this.notedFullscreen = true;
-      new Notice(
+      this.notify(
         `${PLUGIN_NAME}: the page is full screen inside the Obsidian window. Press Esc in the page to leave it.`,
         8000,
       );
@@ -2709,14 +2713,14 @@ export class WebBatView extends ItemView {
     this.plugin.settings.textZoom = next;
     void this.plugin.saveSettings();
     this.applyTextZoom(next);
-    new Notice(`${PLUGIN_NAME}: text ${next}%`);
+    this.notify(`${PLUGIN_NAME}: text ${next}%`);
   }
 
   resetTextZoom(): void {
     this.plugin.settings.textZoom = 100;
     void this.plugin.saveSettings();
     this.applyTextZoom(100);
-    new Notice(`${PLUGIN_NAME}: text 100%`);
+    this.notify(`${PLUGIN_NAME}: text 100%`);
   }
 
   /** Pinch zoom keeps the layout: Chromium scales the visual viewport only. */
@@ -2725,7 +2729,7 @@ export class WebBatView extends ItemView {
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!host) return;
     this.pinchScale = host.setPinch(nextPageScale(this.pinchScale, direction));
-    new Notice(`${PLUGIN_NAME}: pinch zoom ${Math.round(this.pinchScale * 100)}%`);
+    this.notify(`${PLUGIN_NAME}: pinch zoom ${Math.round(this.pinchScale * 100)}%`);
   }
 
   resetPinch(): void {
@@ -2733,7 +2737,7 @@ export class WebBatView extends ItemView {
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!host) return;
     this.pinchScale = host.setPinch(1);
-    new Notice(`${PLUGIN_NAME}: pinch zoom 100%`);
+    this.notify(`${PLUGIN_NAME}: pinch zoom 100%`);
   }
 
   // ---------------------------------------------------------------- layout
@@ -2761,6 +2765,26 @@ export class WebBatView extends ItemView {
         attributeFilter: ["class"],
       });
     }
+  }
+
+  /**
+   * A short message inside the pane, under the tab strip, not over it and not
+   * over the page. The page moves down while the message is there, because the
+   * page is a native view that would otherwise sit on top of it.
+   */
+  notify(message: string, ms = 4500): void {
+    const bar = this.toastBarEl;
+    if (!bar) return;
+    bar.setText(message);
+    bar.removeClass("is-hidden");
+    this.syncBounds();
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toastTimer = null;
+      bar.addClass("is-hidden");
+      bar.empty();
+      this.syncBounds();
+    }, ms);
   }
 
   private queueSync(): void {
@@ -2963,7 +2987,7 @@ export class WebBatView extends ItemView {
   showPdfPicker(): void {
     const files = this.app.vault.getFiles().filter((file: TFile) => /\.pdf$/i.test(file.path));
     if (files.length === 0) {
-      new Notice(`${PLUGIN_NAME}: this vault has no PDF.`);
+      this.notify(`${PLUGIN_NAME}: this vault has no PDF.`);
       return;
     }
     const modal = new (class extends FuzzySuggestModal<TFile> {
@@ -2989,7 +3013,7 @@ export class WebBatView extends ItemView {
   /** Open a link without taking the pane away from the page being read. */
   async openBackgroundTab(url: string): Promise<void> {
     const tab = await this.newTab(url, false);
-    if (tab) new Notice(`${PLUGIN_NAME}: opened ${prettyUrl(url)} in a background tab.`);
+    if (tab) this.notify(`${PLUGIN_NAME}: opened ${prettyUrl(url)} in a background tab.`);
   }
 
   /** Close every tab but this one. Pinned tabs stay, as in Chrome. */
@@ -2997,12 +3021,12 @@ export class WebBatView extends ItemView {
     const keep = new Set(this.tabs.filter((tab) => tab.pinned || tab.id === this.activeId).map((tab) => tab.id));
     const doomed = this.tabs.filter((tab) => !keep.has(tab.id)).map((tab) => tab.id);
     if (doomed.length === 0) {
-      new Notice(`${PLUGIN_NAME}: there is no other tab to close.`);
+      this.notify(`${PLUGIN_NAME}: there is no other tab to close.`);
       return;
     }
     for (const id of doomed) await this.closeTab(id);
     const pinned = this.tabs.filter((tab) => tab.pinned).length;
-    new Notice(
+    this.notify(
       `${PLUGIN_NAME}: closed ${doomed.length} other tab(s)${pinned > 0 ? `; ${pinned} pinned stayed` : ""}.`,
     );
   }
@@ -3012,11 +3036,11 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     if (!host.print()) {
-      new Notice(`${PLUGIN_NAME}: this engine could not open the print dialog.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not open the print dialog.`);
     }
   }
 
@@ -3025,7 +3049,7 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return null;
     }
     const folder = this.plugin.settings.clipFolder;
@@ -3039,17 +3063,17 @@ export class WebBatView extends ItemView {
     }
     const absolute = this.plugin.vaultAbsolutePath(path);
     if (!absolute) {
-      new Notice(`${PLUGIN_NAME}: this vault has no folder on disk, so the page could not be saved.`);
+      this.notify(`${PLUGIN_NAME}: this vault has no folder on disk, so the page could not be saved.`);
       return null;
     }
     const ok = await host.savePage(absolute);
     if (!ok) {
-      new Notice(`${PLUGIN_NAME}: this engine could not save the page.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not save the page.`);
       return null;
     }
     // The file is written by Chromium, so the vault index learns about it here.
     await this.app.vault.adapter.stat(normalizePath(folder)).catch(() => undefined);
-    new Notice(`${PLUGIN_NAME}: saved the page as ${path}`);
+    this.notify(`${PLUGIN_NAME}: saved the page as ${path}`);
     return path;
   }
 
@@ -3058,14 +3082,14 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return;
     }
     if (tab.listening) {
       host.stopSpeak();
       tab.listening = false;
       this.renderToolbar();
-      new Notice(`${PLUGIN_NAME}: stopped reading the page.`);
+      this.notify(`${PLUGIN_NAME}: stopped reading the page.`);
       return;
     }
     void this.startListening(tab, host);
@@ -3077,13 +3101,13 @@ export class WebBatView extends ItemView {
       ? (snapshot.selection.trim() || htmlToMarkdown(snapshot.html)).replace(/[#*_>`\[\]()]/g, " ").replace(/\s+/g, " ").trim()
       : "";
     if (text.length < 40) {
-      new Notice(`${PLUGIN_NAME}: this page has no text to read aloud.`);
+      this.notify(`${PLUGIN_NAME}: this page has no text to read aloud.`);
       return;
     }
     host.speak(text);
     tab.listening = true;
     this.renderToolbar();
-    new Notice(`${PLUGIN_NAME}: reading this page aloud. The same command stops it.`);
+    this.notify(`${PLUGIN_NAME}: reading this page aloud. The same command stops it.`);
   }
 
   /**
@@ -3095,7 +3119,7 @@ export class WebBatView extends ItemView {
     const tab = this.activeTab();
     const host = tab ? this.hosts.get(tab.id) : null;
     if (!tab || !host) {
-      new Notice(`${PLUGIN_NAME}: open a page first.`);
+      this.notify(`${PLUGIN_NAME}: open a page first.`);
       return null;
     }
     // A modal or a menu hides the page, and a hidden page captures as empty.
@@ -3112,7 +3136,7 @@ export class WebBatView extends ItemView {
     }
     const size = (await host.pageSize()) ?? (await host.pageSize());
     if (!size) {
-      new Notice(`${PLUGIN_NAME}: this engine could not measure the page.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not measure the page.`);
       return null;
     }
     const viewport = size.viewport || this.viewportEl.clientHeight || 800;
@@ -3132,12 +3156,12 @@ export class WebBatView extends ItemView {
     }
     host.scrollTo(0);
     if (shots.length === 0) {
-      new Notice(`${PLUGIN_NAME}: this engine could not capture the page.`);
+      this.notify(`${PLUGIN_NAME}: this engine could not capture the page.`);
       return null;
     }
     const stitched = await stitchShots(shots, viewport, size.height, step);
     if (!stitched) {
-      new Notice(`${PLUGIN_NAME}: the screenfuls could not be stitched into one image.`);
+      this.notify(`${PLUGIN_NAME}: the screenfuls could not be stitched into one image.`);
       return null;
     }
     const folder = this.plugin.settings.captureFolder;
@@ -3150,7 +3174,7 @@ export class WebBatView extends ItemView {
       path = `${base} ${index}.png`;
     }
     const file = await this.app.vault.createBinary(path, base64Bytes(stitched));
-    new Notice(`${PLUGIN_NAME}: whole page saved to ${file.path} (${shots.length} screenfuls).`);
+    this.notify(`${PLUGIN_NAME}: whole page saved to ${file.path} (${shots.length} screenfuls).`);
     return file.path;
   }
 
@@ -3162,7 +3186,7 @@ export class WebBatView extends ItemView {
         const merged = mergeBookmarks(this.plugin.settings.bookmarks, imported);
         this.plugin.settings.bookmarks = merged.bookmarks;
         void this.plugin.saveSettings();
-        new Notice(
+        this.notify(
           `${PLUGIN_NAME}: imported ${merged.added} bookmark(s); ${merged.skipped} were already there or not readable.`,
         );
         this.renderStart();
@@ -3184,7 +3208,7 @@ export class WebBatView extends ItemView {
     this.renderTabs();
     this.renderToolbar();
     this.queueSync();
-    new Notice(`${PLUGIN_NAME}: ended the process for this tab. Try again reloads it.`);
+    this.notify(`${PLUGIN_NAME}: ended the process for this tab. Try again reloads it.`);
   }
 
   // ------------------------------------------------------------------ tabs

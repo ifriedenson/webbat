@@ -553,13 +553,210 @@ async function seed(base) {
   await sleep(400);
 }
 
+
+// ---------------------------------------------------------------- real sites
+
+const REAL_SITES = [
+  { name: "github", url: "https://github.com/" },
+  { name: "wikipedia", url: "https://en.wikipedia.org/wiki/Web_browser" },
+  { name: "hacker-news", url: "https://news.ycombinator.com/" },
+  { name: "obsidian-docs", url: "https://docs.obsidian.md/" },
+  { name: "mdn", url: "https://developer.mozilla.org/en-US/docs/Web/HTTP" },
+  { name: "video", url: "https://www.w3schools.com/html/html5_video.asp" },
+];
+
+/**
+ * Six real sites in the pane, at one window size. Each one is asked what it
+ * drew, what failed to load and what the page console said. A site that does
+ * not render is reported, not hidden: the rig still passes so the report can
+ * carry the failure instead of stopping at it.
+ */
+async function realSitePass(label, width, height) {
+  const started = Date.now();
+  console.log(`\nReal sites, ${width}×${height}, ${label}`);
+  await sizeWindow(width, height);
+  // A narrow window leaves the left sidebar most of the room, and the pane
+  // would be a sliver. A person closes it; the run does the same.
+  if (width < 700) {
+    await app(`(async () => {
+      try { app.workspace.leftSplit.collapse(); } catch (error) {}
+      try { app.workspace.rightSplit.collapse(); } catch (error) {}
+      await new Promise((r) => setTimeout(r, 900));
+      return true;
+    })()`, 30000);
+    await sleep(500);
+  }
+  await app(`(async () => { await ${PLUGIN}.activate(); await new Promise((r) => setTimeout(r, 1200)); return true; })()`, 40000);
+  await sleep(600);
+
+  const tabNow = JSON.parse(await app(`JSON.stringify(${VIEW}.getActiveTab())`));
+  const targets = await listPageTargets(CDP_PORT);
+  const target = targets.find((item) => String(item.url) === tabNow.url) || targets[0];
+  assert(target, "the pane has no page to attach to");
+  const page = await connectToTarget(target);
+  let consoleLines = [];
+  let failedRequests = [];
+  page.on("Runtime.consoleAPICalled", (params) => {
+    if (params.type !== "error" && params.type !== "assert") return;
+    const text = (params.args || [])
+      .map((arg) => arg.value ?? arg.description ?? arg.type)
+      .join(" ")
+      .slice(0, 200);
+    if (text) consoleLines.push(text);
+  });
+  page.on("Log.entryAdded", (params) => {
+    const entry = params.entry || {};
+    if (entry.level !== "error") return;
+    consoleLines.push(String(entry.text || "").slice(0, 200));
+  });
+  page.on("Network.loadingFailed", (params) => {
+    if (params.errorText === "net::ERR_ABORTED") return;
+    failedRequests.push(`${params.errorText} (${params.type})`);
+  });
+  await page.send("Log.enable").catch(() => {});
+  await page.send("Network.enable").catch(() => {});
+
+  const report = [];
+  for (const site of REAL_SITES) {
+    consoleLines = [];
+    failedRequests = [];
+    const shot = `sites-${site.name}-${width}.png`;
+    const note = await step(shot, async () => {
+      const tab = await app(`(async () => {
+        await ${VIEW}.navigate(${JSON.stringify(site.url)});
+        return true;
+      })()`, 90000);
+      // Wait for the page itself, not for a fixed delay: readyState comes from
+      // the page's own document.
+      const deadline = Date.now() + 45000;
+      let ready = "";
+      let misses = 0;
+      while (Date.now() < deadline) {
+        try {
+          ready = String(await page.evaluate("document.readyState"));
+          misses = 0;
+        } catch (error) {
+          ready = "";
+          // A page target that goes away would spin here for the whole timeout.
+          if (++misses >= 8) break;
+        }
+        if (ready === "complete") break;
+        await sleep(500);
+      }
+      // A real site can ask for a permission, and WebBat's own ask sits over
+      // the page. It is answered here so the shot is the site.
+      const answered = await app(`(async () => {
+        let count = 0;
+        for (let i = 0; i < 4; i++) {
+          const container = document.querySelector('.modal-container');
+          if (!container) break;
+          const block = Array.from(container.querySelectorAll('button')).find((el) => /block|deny|cancel/i.test(el.textContent || ''));
+          if (block) block.click();
+          else container.remove();
+          count += 1;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        document.querySelectorAll('.modal-container').forEach((el) => el.remove());
+        return count;
+      })()`, 30000);
+      await sleep(1800);
+      const stats = JSON.parse(
+        await page.evaluate(`JSON.stringify((() => {
+          const text = (document.body && document.body.innerText || "").trim();
+          const videos = Array.from(document.querySelectorAll("video")).map((video) => ({
+            ready: video.readyState,
+            paused: video.paused,
+            duration: Number.isFinite(video.duration) ? Math.round(video.duration) : null,
+            width: video.videoWidth,
+            height: video.videoHeight
+          }));
+          const broke = Array.from(document.images).filter((image) => image.complete && image.naturalWidth === 0).length;
+          return {
+            title: document.title,
+            url: location.href,
+            ready: document.readyState,
+            chars: text.length,
+            height: document.body ? document.body.scrollHeight : 0,
+            images: document.images.length,
+            broken: broke,
+            videos,
+            canvas: document.querySelectorAll("canvas").length,
+            frameworks: !!window.React || !!document.querySelector("[data-reactroot], #__next, #root > *"),
+            pip: (() => {
+              if (!document.pictureInPictureEnabled) return "disabled";
+              return document.querySelector("video") ? "enabled on a page with a player" : "enabled, no player on this page";
+            })(),
+            platformAuth: typeof PublicKeyCredential !== "undefined" &&
+              typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
+              ? "askable"
+              : "not exposed"
+          };
+        })())`),
+      );
+      const controls = JSON.parse(
+        await app(`JSON.stringify({
+          tabs: ${VIEW}.contentEl.querySelectorAll('.webbat-tab').length,
+          address: (${VIEW}.contentEl.querySelector('.webbat-address') || {}).value || '',
+          buttons: ${VIEW}.contentEl.querySelectorAll('.webbat-toolbar button').length,
+          noticed: (document.querySelector('.webbat-toastbar') || {}).textContent || ''
+        })`),
+      );
+      // The reload button is the cheapest proof that the toolbar still drives
+      // the page after a real site loaded.
+      const reloaded = await app(`(async () => {
+        const view = ${VIEW};
+        const toolbar = view.contentEl.querySelector('.webbat-toolbar') || view.toolbarEl;
+        const button = Array.from(toolbar.querySelectorAll('button')).find((el) => /reload|refresh|stop loading/i.test((el.getAttribute('aria-label') || '') + ' ' + (el.title || '')));
+        if (!button) return 'no button';
+        button.click();
+        await new Promise((r) => setTimeout(r, 2500));
+        return 'clicked';
+      })()`, 40000);
+      report.push({
+        name: site.name,
+        url: site.url,
+        finalUrl: stats.url,
+        title: stats.title,
+        ready: stats.ready,
+        chars: stats.chars,
+        height: stats.height,
+        images: stats.images,
+        broken: stats.broken,
+        videos: stats.videos,
+        canvas: stats.canvas,
+        tabs: controls.tabs,
+        buttons: controls.buttons,
+        address: controls.address,
+        pip: stats.pip,
+        platformAuth: stats.platformAuth,
+        reloaded,
+        console: consoleLines.slice(0, 8),
+        failed: failedRequests.slice(0, 8),
+      });
+      const host = new URL(site.url).host.replace(/^www\./, "");
+      const usable = stats.chars > 200 && controls.address.includes(host) && controls.tabs >= 1;
+      return `${stats.chars} chars, ${stats.images} image(s)${stats.broken ? `, ${stats.broken} broken` : ""}, ${consoleLines.length} console error(s), ${failedRequests.length} failed request(s), ${usable ? "usable" : "NOT usable"}, title ${JSON.stringify(stats.title).slice(0, 60)}`;
+    });
+    console.log(`  [site] ${site.name}: ${note}`);
+  }
+  page.close();
+  await writeFile(
+    path.join(OUT, `sites-${width}.json`),
+    JSON.stringify({ label, width, height, seconds: Math.round((Date.now() - started) / 1000), report }, null, 2),
+  );
+  return report;
+}
+
 // ------------------------------------------------------------------------- main
 
 async function main() {
-  await rm(SHOTS, { recursive: true, force: true });
-  await mkdir(SHOTS, { recursive: true });
   await mkdir(OUT, { recursive: true });
-  console.log(`WebBat ${VERSION} visual run — ${SHOTS}\n`);
+  const PROBE_PIP = process.argv.includes("--probe-pip");
+  if (!PROBE_PIP) {
+    await rm(SHOTS, { recursive: true, force: true });
+    await mkdir(SHOTS, { recursive: true });
+  }
+  console.log(`WebBat ${VERSION} visual run — ${PROBE_PIP ? "picture in picture probe" : SHOTS}\n`);
 
   const manifest = await shippedFiles();
   console.log(`shipped files: ${path.relative(ROOT, SHIPPED)} (${manifest.version})`);
@@ -581,6 +778,64 @@ async function main() {
   assert(plugin.version === VERSION, `the vault loaded ${plugin.version}`);
 
   await seed(base);
+
+  if (PROBE_PIP) {
+    // One question: can a page in the pane float its own player? The answer
+    // decides whether the Picture in Picture row is Yes or Cannot.
+    await app(`(async () => {
+      await ${PLUGIN}.activate();
+      await new Promise((r) => setTimeout(r, 800));
+      await ${VIEW}.navigate('https://www.w3schools.com/html/html5_video.asp');
+      return true;
+    })()`, 90000);
+    const labels = await app(`JSON.stringify(Array.from(${VIEW}.contentEl.querySelectorAll('.webbat-toolbar button')).map((el) => el.getAttribute('aria-label') || el.title || el.className))`);
+    console.log(`toolbar labels: ${labels}`);
+    await sleep(10000);
+    const targets = await listPageTargets(CDP_PORT);
+    const target = targets.find((item) => String(item.url).includes("w3schools"));
+    if (!target) {
+      console.log(JSON.stringify({ error: "no page target" }));
+      await stopObsidian();
+      process.exit(1);
+    }
+    const page = await connectToTarget(target);
+    // A user gesture is what a PiP button press is; CDP can grant that to the
+    // evaluation, and without it Chromium refuses every request.
+    const answer = (
+      await page.send("Runtime.evaluate", {
+        expression: `(async () => {
+      const video = document.querySelector("video");
+      const out = {
+        enabled: document.pictureInPictureEnabled,
+        hasVideo: !!video,
+        ready: video ? video.readyState : null,
+        size: video ? [video.videoWidth, video.videoHeight] : null
+      };
+      if (!video) return JSON.stringify(out);
+      video.muted = true;
+      try { await video.play(); } catch (error) { out.play = String(error.message).slice(0, 80); }
+      try {
+        await video.requestPictureInPicture();
+        out.requested = true;
+        out.floating = document.pictureInPictureElement === video;
+        await document.exitPictureInPicture();
+        out.exited = true;
+      } catch (error) {
+        out.requested = false;
+        out.error = String(error.message).slice(0, 120);
+      }
+      return JSON.stringify(out);
+    })()`,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture: true,
+      })
+    ).result.value;
+    console.log(`pip probe: ${answer}`);
+    page.close();
+    await stopObsidian();
+    process.exit(0);
+  }
 
   if (process.argv.includes("--probe")) {
     const result = await app(`(async () => {
@@ -1163,8 +1418,21 @@ async function main() {
       assert(/webbat-profile-work/.test(state.after), `the partition is ${state.after}`);
       assert(state.after !== state.before, "the new profile shares the old partition");
       assert(state.label === "Work", `the toolbar says ${JSON.stringify(state.label)}`);
-      await focusPane();
-      return `profile Work, partition ${state.after}, toolbar chip ${state.label}`;
+      // The shot is the picker itself: it lists the profiles, with the current
+      // one ticked.
+      await app(`(async () => {
+        const view = ${VIEW};
+        const chip = view.contentEl.querySelector('.webbat-profile');
+        if (chip) chip.click();
+        await new Promise((r) => setTimeout(r, 700));
+        return true;
+      })()`, 30000);
+      const items = await waitUntil(
+        `(() => { const n = document.querySelectorAll('.menu .menu-item').length; return n > 0 && n; })()`,
+        { timeoutMs: 8000, label: "the profile picker" },
+      );
+      await sleep(400);
+      return `profile Work, partition ${state.after}, picker with ${items} item(s)`;
     });
 
     await step("31-pdf-viewer.png", async () => {
@@ -1302,14 +1570,23 @@ async function main() {
         // An earlier step switches to the work profile, and this view shows only
         // the active profile's rows.
         const profile = plugin.settings.activeProfile || 'default';
+        // The times are spread over the day that is running now, not over the
+        // last two hours: a run just after midnight would push rows into
+        // yesterday, and the shot is the today range.
+        const dayStart = new Date();
+        dayStart.setHours(0, 0, 0, 0);
+        const daySpan = now - dayStart.getTime();
+        const at = (fraction) => dayStart.getTime() + Math.max(60000, Math.floor(daySpan * fraction));
         const seeded = [
-          { url: '${base}/a', title: 'Alpha — WebBat fixture', visits: 4, firstVisit: now - 7200000, lastVisit: now - 600000, profile },
-          { url: '${base}/article', title: 'A long article — WebBat fixture', visits: 2, firstVisit: now - 5400000, lastVisit: now - 1800000, profile },
-          { url: '${base}/b', title: 'Beta — WebBat fixture', visits: 1, firstVisit: now - 3600000, lastVisit: now - 3000000, profile }
+          { url: '${base}/a', title: 'Alpha — WebBat fixture', visits: 4, firstVisit: at(0.1), lastVisit: at(0.5), profile },
+          { url: '${base}/article', title: 'A long article — WebBat fixture', visits: 2, firstVisit: at(0.2), lastVisit: at(0.75), profile },
+          { url: '${base}/b', title: 'Beta — WebBat fixture', visits: 1, firstVisit: at(0.3), lastVisit: at(0.9), profile }
         ];
+        // The seeded rows replace any earlier visit to the same page: a visit
+        // from before midnight is not today, and this shot is the today range.
         plugin.settings.history = [
-          ...seeded.filter((row) => !plugin.settings.history.some((item) => item.url === row.url && item.profile === profile)),
-          ...plugin.settings.history
+          ...seeded,
+          ...plugin.settings.history.filter((item) => !seeded.some((row) => row.url === item.url && item.profile === profile))
         ];
         await plugin.saveSettings();
         view.showHistory();
@@ -1321,6 +1598,10 @@ async function main() {
         const today = nowDate.getFullYear() + '-' +
           String(nowDate.getMonth() + 1).padStart(2, '0') + '-' +
           String(nowDate.getDate()).padStart(2, '0');
+        // The box keeps whatever an earlier look typed in it; the shot is the
+        // whole list, so the search is cleared first.
+        const search = document.querySelector('.webbat-history-search');
+        if (search) { search.value = ''; search.dispatchEvent(new Event('input', { bubbles: true })); }
         const from = document.querySelector('.webbat-history-from');
         const to = document.querySelector('.webbat-history-to');
         if (from) { from.value = today; from.dispatchEvent(new Event('change', { bubbles: true })); }
@@ -1399,6 +1680,12 @@ async function main() {
       await focusPane();
       return `profile Reading, its own bookmark in the bar, home ${state.home}`;
     });
+
+    await realSitePass("desktop", DESKTOP.width, DESKTOP.height);
+  }
+
+  if (!ONLY) {
+    await realSitePass("narrow window, desktop build", PHONE.width, PHONE.height);
   }
 
   // ----------------------------------------------------------------- phone

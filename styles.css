@@ -1677,3 +1677,26 @@ input.webbat-start-input {
   gap: 2px;
   justify-content: flex-end;
 }
+
+/* The pane's own notices: a strip under the tab strip. The page is a native
+   view, so the notice takes layout room instead of floating over the page. */
+.webbat-toastbar {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.35;
+  flex: 0 0 auto;
+}
+
+.webbat-toastbar.is-hidden {
+  display: none;
+}
+
+/* A narrow pane: the toolbar keeps every button reachable and wraps to a
+   second row instead of pushing the last buttons off the pane. */
+.webbat-toolbar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}

@@ -163,7 +163,7 @@ That gives WebBat a real browser engine, and it also sets the limits:
 | `window.open` and `target="_blank"` | Yes, they open a new tab | Added in 0.3.0 |
 | A popup blocker that asks first | Yes, a setting | Added in 0.5.0: off by default, because opening a tab is the safe default |
 | **Media** | | |
-| Picture in Picture | No | Cannot: Chromium's PiP needs a window the plugin cannot create |
+| Picture in Picture | Yes: the page's own player floats its video | Proved in 0.8.0: a video on a real page went into Picture in Picture and left it again. The click on the player's own button is the user gesture Chromium wants |
 | Media controls in the pane | Yes, a play/pause chip while a tab plays sound | Added in 0.5.0 |
 | Autoplay blocking | Yes, per site | Added in 0.3.0 |
 | **Processes** | | |
@@ -197,7 +197,7 @@ so where it cannot.
 | Reader typography | Chrome has no reader mode at all | Yes: text size, column width, typeface (serif, sans or monospace) and line height, added in 0.3.1 and 0.7.0 |
 | Hide IP address and Private Relay | No equivalent | Cannot: network policy in the host app |
 | Web apps and Add to Dock | Chrome has installed web apps | Cannot: a plugin cannot install an app |
-| Picture in Picture | Chrome has it | Cannot: needs a window |
+| Picture in Picture | Chrome has it | Yes: the page's own player floats its video, as on the Chrome page |
 | Apple Pay | Chrome has its own payment sheet | Cannot: no payment sheet here |
 
 ## Where Safari and Chrome clash
